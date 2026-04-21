@@ -1,0 +1,692 @@
+#include "gui.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
+#include "lvgl.h"
+
+#include "config.h"
+
+static const char *TAG = "gui";
+
+extern SemaphoreHandle_t display_get_mutex(void);
+#define LV_LOCK()   xSemaphoreTake(display_get_mutex(), portMAX_DELAY)
+#define LV_UNLOCK() xSemaphoreGive(display_get_mutex())
+
+struct gui_s {
+    app_config_t *cfg;
+    profile_loader_t *profiles;
+    pid_t *pid;
+    thermocouple_t *sensor;
+    oven_control_t *oven;
+
+    lv_obj_t *scr;
+    lv_obj_t *title_label;
+    lv_obj_t *profile_cont;
+    lv_obj_t *profile_text;
+    lv_obj_t *timer_cont;
+    lv_obj_t *timer_text;
+    lv_obj_t *temp_cont;
+    lv_obj_t *temp_text;
+    lv_obj_t *alloy_dd;
+    lv_obj_t *start_btn;
+    lv_obj_t *start_label;
+    lv_obj_t *settings_btn;
+    lv_obj_t *settings_label;
+    lv_obj_t *stage_cont;
+    lv_obj_t *stage_label;
+    lv_obj_t *led;
+    lv_obj_t *chart;
+    lv_chart_series_t *chart_series;
+    lv_obj_t *line;
+    lv_obj_t *dashed_cont;
+
+    lv_group_t *nav_group;
+    lv_indev_t *enc_indev;
+
+    lv_point_precise_t line_points[PROFILE_MAX_POINTS];
+    int line_point_count;
+    int point_count;
+
+    bool has_started;
+    void *proc_ctx;
+    gui_start_cb_t start_cb;
+    gui_stop_cb_t stop_cb;
+};
+
+static gui_t S;
+
+/* --- Encoder (BOOT button) pseudo-indev --- */
+static volatile int s_enc_diff = 0;
+static volatile bool s_enc_click_pending = false;
+static volatile bool s_enc_pressed = false;
+
+static void enc_read_cb(lv_indev_t *indev, lv_indev_data_t *data) {
+    (void)indev;
+    data->enc_diff = s_enc_diff;
+    s_enc_diff = 0;
+    if (s_enc_click_pending) {
+        if (!s_enc_pressed) {
+            data->state = LV_INDEV_STATE_PR;
+            s_enc_pressed = true;
+        } else {
+            data->state = LV_INDEV_STATE_REL;
+            s_enc_pressed = false;
+            s_enc_click_pending = false;
+        }
+    } else if (s_enc_pressed) {
+        data->state = LV_INDEV_STATE_REL;
+        s_enc_pressed = false;
+    } else {
+        data->state = LV_INDEV_STATE_REL;
+    }
+}
+
+void gui_nav_encoder_rotate(int diff) { s_enc_diff += diff; }
+void gui_nav_encoder_click(void)      { s_enc_click_pending = true; }
+
+/* --- Forward decls --- */
+static void profile_detail_rebuild(void);
+static void popup_settings(void);
+static void popup_pid_params(void);
+static void popup_confirm_stop(void);
+static void set_start_to_stop(void);
+static void set_start_to_start(void);
+static void show_stage_hide_settings(void);
+static void show_settings_hide_stage(void);
+static void chart_clear(void);
+
+/* --- Helpers --- */
+static void style_medium_font(lv_obj_t *obj) {
+    lv_obj_set_style_text_font(obj, &lv_font_montserrat_22, 0);
+}
+static void style_title_font(lv_obj_t *obj) {
+    lv_obj_set_style_text_font(obj, &lv_font_montserrat_28, 0);
+}
+
+/* --- Widget builders --- */
+static void build_title(void) {
+    S.title_label = lv_label_create(S.scr);
+    style_title_font(S.title_label);
+    lv_label_set_text(S.title_label, S.cfg->title);
+    lv_obj_align(S.title_label, LV_ALIGN_TOP_LEFT, 4, 3);
+}
+
+static void build_profile(void) {
+    lv_obj_t *lbl = lv_label_create(S.scr);
+    lv_label_set_text(lbl, "Profile:");
+    lv_obj_align_to(lbl, S.title_label, LV_ALIGN_OUT_BOTTOM_LEFT, -4, 3);
+
+    S.profile_cont = lv_obj_create(S.scr);
+    lv_obj_set_size(S.profile_cont, 80, 28);
+    lv_obj_set_style_pad_all(S.profile_cont, 2, 0);
+    lv_obj_align_to(S.profile_cont, lbl, LV_ALIGN_OUT_BOTTOM_LEFT, 2, 2);
+    lv_obj_clear_flag(S.profile_cont, LV_OBJ_FLAG_SCROLLABLE);
+
+    S.profile_text = lv_label_create(S.profile_cont);
+    lv_label_set_text(S.profile_text, "N/A");
+    lv_obj_center(S.profile_text);
+}
+
+static void build_timer(void) {
+    lv_obj_t *lbl = lv_label_create(S.scr);
+    lv_label_set_text(lbl, "Time:");
+    lv_obj_align_to(lbl, S.profile_cont, LV_ALIGN_OUT_BOTTOM_LEFT, -2, 5);
+
+    S.timer_cont = lv_obj_create(S.scr);
+    lv_obj_set_size(S.timer_cont, 80, 28);
+    lv_obj_set_style_pad_all(S.timer_cont, 2, 0);
+    lv_obj_align_to(S.timer_cont, lbl, LV_ALIGN_OUT_BOTTOM_LEFT, 2, 2);
+    lv_obj_clear_flag(S.timer_cont, LV_OBJ_FLAG_SCROLLABLE);
+
+    S.timer_text = lv_label_create(S.timer_cont);
+    lv_label_set_text(S.timer_text, "00:00");
+    lv_obj_center(S.timer_text);
+}
+
+static void build_temp(void) {
+    lv_obj_t *lbl = lv_label_create(S.scr);
+    lv_label_set_text(lbl, "Temp(C):");
+    lv_obj_align_to(lbl, S.timer_cont, LV_ALIGN_OUT_BOTTOM_LEFT, -2, 5);
+
+    S.temp_cont = lv_obj_create(S.scr);
+    lv_obj_set_size(S.temp_cont, 80, 28);
+    lv_obj_set_style_pad_all(S.temp_cont, 2, 0);
+    lv_obj_align_to(S.temp_cont, lbl, LV_ALIGN_OUT_BOTTOM_LEFT, 2, 2);
+    lv_obj_clear_flag(S.temp_cont, LV_OBJ_FLAG_SCROLLABLE);
+
+    S.temp_text = lv_label_create(S.temp_cont);
+    lv_label_set_text(S.temp_text, "- - -");
+    lv_obj_center(S.temp_text);
+}
+
+static void alloy_selector_cb(lv_event_t *e) {
+    if (lv_event_get_code(e) == LV_EVENT_VALUE_CHANGED) {
+        int sel = lv_dropdown_get_selected(S.alloy_dd);
+        profiles_select(S.profiles, sel);
+        profile_detail_rebuild();
+    }
+}
+
+static void build_alloy_selector(void) {
+    lv_obj_t *lbl = lv_label_create(S.scr);
+    lv_label_set_text(lbl, "Solder Paste:");
+    lv_obj_align(lbl, LV_ALIGN_TOP_LEFT, 100, 36);
+
+    char options[PROFILE_MAX_ALLOYS * (PROFILE_NAME_LEN + 1)] = {0};
+    size_t off = 0;
+    for (int i = 0; i < S.profiles->count; i++) {
+        if (i > 0 && off < sizeof(options) - 1) options[off++] = '\n';
+        const char *a = S.profiles->profiles[i].alloy;
+        size_t n = strlen(a);
+        if (off + n >= sizeof(options)) n = sizeof(options) - off - 1;
+        memcpy(options + off, a, n);
+        off += n;
+    }
+
+    S.alloy_dd = lv_dropdown_create(S.scr);
+    lv_dropdown_set_options(S.alloy_dd, options);
+    lv_dropdown_set_selected(S.alloy_dd, S.profiles->default_index);
+    lv_obj_set_width(S.alloy_dd, 140);
+    lv_obj_align_to(S.alloy_dd, lbl, LV_ALIGN_OUT_BOTTOM_LEFT, 0, 2);
+    lv_obj_add_event_cb(S.alloy_dd, alloy_selector_cb, LV_EVENT_VALUE_CHANGED, NULL);
+}
+
+static void start_btn_cb(lv_event_t *e) {
+    if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+    if (S.has_started) {
+        popup_confirm_stop();
+    } else {
+        gui_set_reflow_on(true);
+    }
+}
+
+static void build_start_btn(void) {
+    S.start_btn = lv_button_create(S.scr);
+    lv_obj_set_size(S.start_btn, 140, 60);
+    lv_obj_align(S.start_btn, LV_ALIGN_TOP_RIGHT, -4, 36);
+    lv_obj_add_event_cb(S.start_btn, start_btn_cb, LV_EVENT_CLICKED, NULL);
+    S.start_label = lv_label_create(S.start_btn);
+    style_title_font(S.start_label);
+    lv_label_set_text(S.start_label, LV_SYMBOL_PLAY " Start");
+    lv_obj_center(S.start_label);
+}
+
+static void settings_btn_cb(lv_event_t *e) {
+    if (lv_event_get_code(e) == LV_EVENT_CLICKED) popup_settings();
+}
+
+static void build_settings_btn(void) {
+    S.settings_btn = lv_button_create(S.scr);
+    lv_obj_set_size(S.settings_btn, 140, 38);
+    lv_obj_align_to(S.settings_btn, S.start_btn, LV_ALIGN_OUT_BOTTOM_LEFT, 0, 5);
+    lv_obj_add_event_cb(S.settings_btn, settings_btn_cb, LV_EVENT_CLICKED, NULL);
+    S.settings_label = lv_label_create(S.settings_btn);
+    lv_label_set_text(S.settings_label, LV_SYMBOL_SETTINGS " Settings");
+    lv_obj_center(S.settings_label);
+}
+
+static void build_stage(void) {
+    S.stage_cont = lv_obj_create(S.scr);
+    lv_obj_set_size(S.stage_cont, 140, 38);
+    lv_obj_align_to(S.stage_cont, S.start_btn, LV_ALIGN_OUT_BOTTOM_LEFT, 0, 5);
+    lv_obj_set_style_pad_all(S.stage_cont, 2, 0);
+    lv_obj_clear_flag(S.stage_cont, LV_OBJ_FLAG_SCROLLABLE);
+    S.stage_label = lv_label_create(S.stage_cont);
+    lv_label_set_recolor(S.stage_label, true);
+    style_medium_font(S.stage_label);
+    lv_label_set_text(S.stage_label, "");
+    lv_obj_center(S.stage_label);
+    lv_obj_add_flag(S.stage_cont, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void build_led(void) {
+    S.led = lv_led_create(S.scr);
+    lv_led_set_color(S.led, lv_color_hex(0xB50F04));
+    lv_obj_set_size(S.led, 18, 18);
+    lv_obj_align(S.led, LV_ALIGN_TOP_RIGHT, -6, 6);
+    lv_led_off(S.led);
+}
+
+static void build_chart(void) {
+    S.chart = lv_chart_create(S.scr);
+    lv_obj_set_size(S.chart, GUI_CHART_WIDTH, GUI_CHART_HEIGHT);
+    lv_obj_align(S.chart, LV_ALIGN_BOTTOM_MID, 0, 0);
+    lv_chart_set_type(S.chart, LV_CHART_TYPE_LINE);
+    S.chart_series = lv_chart_add_series(S.chart, lv_color_hex(0xFF0000),
+                                         LV_CHART_AXIS_PRIMARY_Y);
+    lv_obj_set_style_line_width(S.chart, 3, LV_PART_ITEMS);
+    lv_obj_set_style_pad_all(S.chart, 2, 0);
+    lv_chart_set_update_mode(S.chart, LV_CHART_UPDATE_MODE_SHIFT);
+}
+
+static void draw_profile_line(void) {
+    const reflow_profile_t *p = profiles_current(S.profiles);
+    if (!p) return;
+    chart_point_t pts[PROFILE_MAX_POINTS];
+    int n = profiles_chart_points(p, GUI_CHART_WIDTH, GUI_CHART_HEIGHT,
+                                  GUI_CHART_TOP_PAD, pts, PROFILE_MAX_POINTS);
+
+    S.line_point_count = n;
+    for (int i = 0; i < n; i++) {
+        S.line_points[i].x = pts[i].x;
+        /* Invert Y so higher temp is higher on screen inside the chart. */
+        S.line_points[i].y = GUI_CHART_HEIGHT - pts[i].y;
+    }
+
+    if (S.line) {
+        lv_obj_del(S.line);
+        S.line = NULL;
+    }
+    S.line = lv_line_create(S.chart);
+    lv_line_set_points(S.line, S.line_points, n);
+    lv_obj_set_style_line_color(S.line, lv_color_hex(0x008000), 0);
+    lv_obj_set_style_line_width(S.line, 3, 0);
+    lv_obj_set_style_line_rounded(S.line, true, 0);
+    lv_obj_set_style_line_opa(S.line, LV_OPA_50, 0);
+    lv_obj_align(S.line, LV_ALIGN_BOTTOM_LEFT, 0, 0);
+}
+
+static void draw_melting_line(void) {
+    const reflow_profile_t *p = profiles_current(S.profiles);
+    if (!p) return;
+    int y_from_bottom = profiles_melting_y(p, GUI_CHART_WIDTH, GUI_CHART_HEIGHT, GUI_CHART_TOP_PAD);
+    if (S.dashed_cont) {
+        lv_obj_del(S.dashed_cont);
+        S.dashed_cont = NULL;
+    }
+    S.dashed_cont = lv_obj_create(S.chart);
+    lv_obj_remove_style_all(S.dashed_cont);
+    lv_obj_set_size(S.dashed_cont, GUI_CHART_WIDTH, 20);
+    lv_obj_align(S.dashed_cont, LV_ALIGN_BOTTOM_MID, 0, -y_from_bottom + 10);
+    lv_obj_clear_flag(S.dashed_cont, LV_OBJ_FLAG_SCROLLABLE);
+
+    static lv_point_precise_t dash_pts[2 * 10];
+    int segments = 10;
+    int dash_w = GUI_CHART_WIDTH / (segments * 2 - 1);
+    for (int i = 0; i < segments; i++) {
+        lv_obj_t *dl = lv_line_create(S.dashed_cont);
+        lv_point_precise_t pts[2] = {
+            { 0, 0 },
+            { dash_w, 0 }
+        };
+        (void)dash_pts;
+        lv_line_set_points(dl, pts, 2);
+        lv_obj_set_style_line_color(dl, lv_color_hex(0xFF6833), 0);
+        lv_obj_set_style_line_width(dl, 3, 0);
+        lv_obj_align(dl, LV_ALIGN_LEFT_MID, dash_w * i * 2, 0);
+    }
+
+    lv_obj_t *melt_lbl = lv_label_create(S.dashed_cont);
+    lv_label_set_recolor(melt_lbl, true);
+    char buf[32];
+    snprintf(buf, sizeof(buf), "#FF6833 %d#", p->melting_point);
+    lv_label_set_text(melt_lbl, buf);
+    lv_obj_align(melt_lbl, LV_ALIGN_TOP_LEFT, 8, -14);
+}
+
+static void chart_clear(void) {
+    if (!S.chart || !S.chart_series) return;
+    int pc = S.point_count > 0 ? S.point_count : 1;
+    for (int i = 0; i < pc; i++) {
+        lv_chart_set_next_value(S.chart, S.chart_series, LV_CHART_POINT_NONE);
+    }
+}
+
+static void profile_detail_rebuild(void) {
+    const reflow_profile_t *p = profiles_current(S.profiles);
+    if (!p) return;
+
+    lv_label_set_text(S.profile_text, p->title);
+
+    draw_profile_line();
+    draw_melting_line();
+
+    lv_chart_set_range(S.chart, LV_CHART_AXIS_PRIMARY_Y,
+                       p->temp_range[0], p->temp_range[1] + GUI_CHART_TOP_PAD);
+    S.point_count = p->time_range[1];
+    lv_chart_set_point_count(S.chart, S.point_count);
+    chart_clear();
+}
+
+/* --- Popup groups --- */
+static lv_group_t *s_popup_group = NULL;
+
+static void open_popup_group(lv_obj_t *focus_target) {
+    if (!S.enc_indev) return;
+    s_popup_group = lv_group_create();
+    lv_group_set_wrap(s_popup_group, true);
+    lv_group_add_obj(s_popup_group, focus_target);
+    lv_indev_set_group(S.enc_indev, s_popup_group);
+    lv_group_set_editing(s_popup_group, true);
+}
+
+static void close_popup_group(void) {
+    if (!S.enc_indev) return;
+    lv_indev_set_group(S.enc_indev, S.nav_group);
+    if (s_popup_group) {
+        lv_group_del(s_popup_group);
+        s_popup_group = NULL;
+    }
+}
+
+/* --- Confirm stop popup --- */
+static void confirm_stop_cb(lv_event_t *e) {
+    lv_obj_t *mbox = lv_event_get_current_target(e);
+    const char *btn = lv_msgbox_get_active_btn_text(mbox);
+    if (btn && strcmp(btn, "OK") == 0) {
+        gui_set_reflow_on(false);
+    }
+    close_popup_group();
+    lv_msgbox_close(mbox);
+}
+
+static void popup_confirm_stop(void) {
+    static const char *btns[] = { "OK", "Cancel", NULL };
+    lv_obj_t *mbox = lv_msgbox_create(NULL, "Stop?",
+                                      "Do you really want to stop the soldering process?",
+                                      btns, true);
+    lv_obj_center(mbox);
+    lv_obj_add_event_cb(mbox, confirm_stop_cb, LV_EVENT_VALUE_CHANGED, NULL);
+    open_popup_group(mbox);
+}
+
+static void popup_error_cb(lv_event_t *e) {
+    lv_obj_t *mbox = lv_event_get_current_target(e);
+    close_popup_group();
+    lv_msgbox_close(mbox);
+}
+
+void gui_show_error(const char *msg) {
+    LV_LOCK();
+    static const char *btns[] = { "OK", NULL };
+    lv_obj_t *mbox = lv_msgbox_create(NULL, "Error", msg, btns, true);
+    lv_obj_center(mbox);
+    lv_obj_add_event_cb(mbox, popup_error_cb, LV_EVENT_VALUE_CHANGED, NULL);
+    open_popup_group(mbox);
+    LV_UNLOCK();
+}
+
+/* --- Settings popup --- */
+static void settings_popup_cb(lv_event_t *e) {
+    lv_obj_t *mbox = lv_event_get_current_target(e);
+    const char *btn = lv_msgbox_get_active_btn_text(mbox);
+    close_popup_group();
+    lv_msgbox_close(mbox);
+    if (btn && strcmp(btn, "Set PID Params") == 0) {
+        popup_pid_params();
+    }
+}
+
+static void popup_settings(void) {
+    static const char *btns[] = { "Set PID Params", "\n", "Close", NULL };
+    lv_obj_t *mbox = lv_msgbox_create(NULL, "Settings", "", btns, true);
+    lv_obj_center(mbox);
+    lv_obj_add_event_cb(mbox, settings_popup_cb, LV_EVENT_VALUE_CHANGED, NULL);
+    open_popup_group(mbox);
+}
+
+/* --- PID popup --- */
+typedef struct {
+    lv_obj_t *kp_ta;
+    lv_obj_t *ki_ta;
+    lv_obj_t *kd_ta;
+    lv_obj_t *offset_ta;
+    lv_obj_t *kb;
+    lv_obj_t *bg;
+} pid_popup_t;
+
+static pid_popup_t s_pp;
+
+static void ta_event_cb(lv_event_t *e) {
+    lv_obj_t *ta = lv_event_get_target(e);
+    if (lv_event_get_code(e) == LV_EVENT_FOCUSED) {
+        lv_keyboard_set_textarea(s_pp.kb, ta);
+        lv_obj_remove_flag(s_pp.kb, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+static void pid_btn_event_cb(lv_event_t *e) {
+    lv_obj_t *btn = lv_event_get_target(e);
+    const char *txt = lv_label_get_text(lv_obj_get_child(btn, 0));
+    if (txt && strcmp(txt, "Save") == 0) {
+        double kp = atof(lv_textarea_get_text(s_pp.kp_ta));
+        double ki = atof(lv_textarea_get_text(s_pp.ki_ta));
+        double kd = atof(lv_textarea_get_text(s_pp.kd_ta));
+        double off = atof(lv_textarea_get_text(s_pp.offset_ta));
+        S.cfg->pid.kp = kp;
+        S.cfg->pid.ki = ki;
+        S.cfg->pid.kd = kd;
+        S.cfg->sensor_offset = off;
+        pid_reset(S.pid, kp, ki, kd);
+        thermocouple_set_offset(S.sensor, off);
+        config_save(S.cfg);
+    }
+    close_popup_group();
+    if (s_pp.bg) {
+        lv_obj_del(s_pp.bg);
+        s_pp.bg = NULL;
+    }
+}
+
+static lv_obj_t *make_labeled_ta(lv_obj_t *parent, const char *label_text,
+                                 int y_off, double value) {
+    lv_obj_t *lbl = lv_label_create(parent);
+    lv_label_set_text(lbl, label_text);
+    lv_obj_set_pos(lbl, 10, y_off + 4);
+
+    lv_obj_t *ta = lv_textarea_create(parent);
+    lv_textarea_set_one_line(ta, true);
+    lv_textarea_set_accepted_chars(ta, "0123456789.+-");
+    char buf[32];
+    snprintf(buf, sizeof(buf), "%g", value);
+    lv_textarea_set_text(ta, buf);
+    lv_obj_set_size(ta, 120, 32);
+    lv_obj_set_pos(ta, 70, y_off);
+    lv_obj_add_event_cb(ta, ta_event_cb, LV_EVENT_FOCUSED, NULL);
+    return ta;
+}
+
+static void popup_pid_params(void) {
+    s_pp.bg = lv_obj_create(S.scr);
+    lv_obj_set_size(s_pp.bg, 240, 320);
+    lv_obj_set_pos(s_pp.bg, 0, 0);
+    lv_obj_set_style_bg_color(s_pp.bg, lv_color_hex(0x000000), 0);
+    lv_obj_set_style_bg_opa(s_pp.bg, LV_OPA_50, 0);
+    lv_obj_clear_flag(s_pp.bg, LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_t *card = lv_obj_create(s_pp.bg);
+    lv_obj_set_size(card, 220, 260);
+    lv_obj_center(card);
+    lv_obj_set_style_pad_all(card, 4, 0);
+    lv_obj_clear_flag(card, LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_t *title = lv_label_create(card);
+    lv_label_set_text(title, "Set PID Params");
+    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 2);
+
+    s_pp.kp_ta = make_labeled_ta(card, "Kp:", 28, S.pid->kp);
+    s_pp.ki_ta = make_labeled_ta(card, "Ki:", 66, S.pid->ki);
+    s_pp.kd_ta = make_labeled_ta(card, "Kd:", 104, S.pid->kd);
+    s_pp.offset_ta = make_labeled_ta(card, "Offset:", 142, S.cfg->sensor_offset);
+
+    lv_obj_t *save_btn = lv_button_create(card);
+    lv_obj_set_size(save_btn, 80, 32);
+    lv_obj_align(save_btn, LV_ALIGN_BOTTOM_LEFT, 8, -4);
+    lv_obj_t *save_lbl = lv_label_create(save_btn);
+    lv_label_set_text(save_lbl, "Save");
+    lv_obj_center(save_lbl);
+    lv_obj_add_event_cb(save_btn, pid_btn_event_cb, LV_EVENT_CLICKED, NULL);
+
+    lv_obj_t *cancel_btn = lv_button_create(card);
+    lv_obj_set_size(cancel_btn, 80, 32);
+    lv_obj_align(cancel_btn, LV_ALIGN_BOTTOM_RIGHT, -8, -4);
+    lv_obj_t *cancel_lbl = lv_label_create(cancel_btn);
+    lv_label_set_text(cancel_lbl, "Cancel");
+    lv_obj_center(cancel_lbl);
+    lv_obj_add_event_cb(cancel_btn, pid_btn_event_cb, LV_EVENT_CLICKED, NULL);
+
+    s_pp.kb = lv_keyboard_create(s_pp.bg);
+    lv_keyboard_set_mode(s_pp.kb, LV_KEYBOARD_MODE_NUMBER);
+    lv_keyboard_set_textarea(s_pp.kb, s_pp.kp_ta);
+    lv_obj_add_flag(s_pp.kb, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_size(s_pp.kb, LV_PCT(100), 100);
+    lv_obj_align(s_pp.kb, LV_ALIGN_BOTTOM_MID, 0, 0);
+
+    open_popup_group(save_btn);
+}
+
+/* --- Start/Stop state helpers --- */
+static void set_start_to_stop(void) {
+    lv_label_set_text(S.start_label, LV_SYMBOL_STOP " Stop");
+}
+
+static void set_start_to_start(void) {
+    lv_label_set_text(S.start_label, LV_SYMBOL_PLAY " Start");
+}
+
+static void show_stage_hide_settings(void) {
+    lv_obj_remove_flag(S.stage_cont, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(S.settings_btn, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void show_settings_hide_stage(void) {
+    lv_obj_add_flag(S.stage_cont, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_remove_flag(S.settings_btn, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void save_default_alloy(void) {
+    const reflow_profile_t *p = profiles_current(S.profiles);
+    if (!p) return;
+    strncpy(S.cfg->default_alloy, p->alloy, sizeof(S.cfg->default_alloy) - 1);
+    S.cfg->default_alloy[sizeof(S.cfg->default_alloy) - 1] = '\0';
+    config_save(S.cfg);
+}
+
+void gui_set_reflow_on(bool on) {
+    LV_LOCK();
+    if (on) {
+        S.has_started = true;
+        set_start_to_stop();
+        lv_obj_add_state(S.alloy_dd, LV_STATE_DISABLED);
+        show_stage_hide_settings();
+        chart_clear();
+        save_default_alloy();
+        LV_UNLOCK();
+        if (S.start_cb) S.start_cb(S.proc_ctx);
+    } else {
+        S.has_started = false;
+        set_start_to_start();
+        lv_obj_remove_state(S.alloy_dd, LV_STATE_DISABLED);
+        show_settings_hide_stage();
+        LV_UNLOCK();
+        if (S.stop_cb) S.stop_cb(S.proc_ctx);
+    }
+}
+
+/* --- Thread-safe updaters --- */
+void gui_update_temp(double t) {
+    LV_LOCK();
+    char buf[16];
+    snprintf(buf, sizeof(buf), "%.1f", t);
+    lv_label_set_text(S.temp_text, buf);
+    LV_UNLOCK();
+}
+
+void gui_update_temp_status(const char *text) {
+    LV_LOCK();
+    lv_label_set_text(S.temp_text, text);
+    LV_UNLOCK();
+}
+
+void gui_update_timer(int sec) {
+    LV_LOCK();
+    char buf[16];
+    int m = sec / 60;
+    int s = sec % 60;
+    snprintf(buf, sizeof(buf), "%02d:%02d", m, s);
+    lv_label_set_text(S.timer_text, buf);
+    LV_UNLOCK();
+}
+
+void gui_update_stage(const char *recolor) {
+    LV_LOCK();
+    lv_label_set_text(S.stage_label, recolor ? recolor : "");
+    LV_UNLOCK();
+}
+
+void gui_update_chart(const int *points, int count) {
+    LV_LOCK();
+    if (S.chart && S.chart_series && S.point_count > 0) {
+        /* Clear existing then append all. Simpler than tracking incremental. */
+        for (int i = 0; i < S.point_count; i++) {
+            lv_chart_set_value_by_id(S.chart, S.chart_series, i, LV_CHART_POINT_NONE);
+        }
+        int n = count < S.point_count ? count : S.point_count;
+        for (int i = 0; i < n; i++) {
+            lv_chart_set_value_by_id(S.chart, S.chart_series, i, points[i]);
+        }
+        lv_chart_refresh(S.chart);
+    }
+    LV_UNLOCK();
+}
+
+void gui_update_led(bool on) {
+    LV_LOCK();
+    if (on) lv_led_on(S.led);
+    else    lv_led_off(S.led);
+    LV_UNLOCK();
+}
+
+void gui_set_process_callbacks(void *ctx, gui_start_cb_t start_cb, gui_stop_cb_t stop_cb) {
+    S.proc_ctx = ctx;
+    S.start_cb = start_cb;
+    S.stop_cb = stop_cb;
+}
+
+void gui_init(app_config_t *cfg, profile_loader_t *profiles, pid_t *pid,
+              thermocouple_t *sensor, oven_control_t *oven) {
+    memset(&S, 0, sizeof(S));
+    S.cfg = cfg;
+    S.profiles = profiles;
+    S.pid = pid;
+    S.sensor = sensor;
+    S.oven = oven;
+
+    LV_LOCK();
+    S.scr = lv_obj_create(NULL);
+    lv_scr_load(S.scr);
+
+    build_title();
+    build_profile();
+    build_timer();
+    build_temp();
+    build_led();
+    build_chart();
+    build_alloy_selector();
+    build_start_btn();
+    build_settings_btn();
+    build_stage();
+    profile_detail_rebuild();
+    show_settings_hide_stage();
+
+    /* Encoder indev */
+    S.nav_group = lv_group_create();
+    lv_group_set_wrap(S.nav_group, true);
+    lv_group_add_obj(S.nav_group, S.alloy_dd);
+    lv_group_add_obj(S.nav_group, S.start_btn);
+    lv_group_add_obj(S.nav_group, S.settings_btn);
+    lv_group_focus_obj(S.start_btn);
+
+    S.enc_indev = lv_indev_create();
+    lv_indev_set_type(S.enc_indev, LV_INDEV_TYPE_ENCODER);
+    lv_indev_set_read_cb(S.enc_indev, enc_read_cb);
+    lv_indev_set_group(S.enc_indev, S.nav_group);
+    LV_UNLOCK();
+
+    ESP_LOGI(TAG, "gui ready");
+}

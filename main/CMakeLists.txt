@@ -1,0 +1,26 @@
+idf_component_register(
+    SRCS
+        "main.c"
+        "config.c"
+        "display.c"
+        "boot_button.c"
+        "thermocouple.c"
+        "heater.c"
+        "buzzer.c"
+        "songs.c"
+        "rtttl.c"
+        "pid.c"
+        "profiles.c"
+        "oven_control.c"
+        "gui.c"
+    INCLUDE_DIRS "."
+    REQUIRES
+        driver
+        esp_lcd
+        spiffs
+        nvs_flash
+        json
+        esp_timer
+        freertos
+        spi_flash
+)

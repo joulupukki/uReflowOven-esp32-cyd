@@ -1,0 +1,56 @@
+{
+    "touch_cali_file": "touch_cali.json",
+    "default_alloy": "Sn63/Pb37",
+    "title": "uReflow Oven",
+    "heater_pins": {
+        "heater": 21,
+        "heater_active_low": false
+    },
+    "tft_pins": {
+        "miso": 12,
+        "mosi": 13,
+        "sck": 14,
+        "cs": 15,
+        "dc": 2,
+        "rst": -1,
+        "acc": -1,
+        "led": -1,
+        "acc_active_low": false,
+        "led_active_low": false,
+        "is_portrait": true
+    },
+    "touch_pins": {
+        "spihost": "VSPI",
+        "miso": 39,
+        "mosi": 32,
+        "sck": 25,
+        "cs": 33,
+        "interrupt": 36
+    },
+    "buzzer_pin": 26,
+    "sensor_type": "MAX31855",
+    "sensor_offset": 0.0,
+    "sensor_pins": {
+        "hwspi": 0,
+        "cs": 22,
+        "miso": 35,
+        "sck": 27,
+        "mosi": 23
+    },
+    "sampling_hz": 5,
+    "display_refresh_hz": 2.5,
+    "pid": {
+        "kp": 0.1,
+        "ki": 0.03,
+        "kd": 300.0
+    },
+    "advanced_temp_tuning": {
+        "preheat_until": 75,
+        "previsioning": 0,
+        "overshoot_comp": 0
+    },
+    "ftp": {
+        "enable": false,
+        "ssid": "Reflower ftp://192.168.4.1"
+    }
+}

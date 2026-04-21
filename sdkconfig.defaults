@@ -1,0 +1,39 @@
+# Target chip
+CONFIG_IDF_TARGET="esp32"
+
+# Custom partition table with 2.5MB app and SPIFFS data
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+CONFIG_PARTITION_TABLE_FILENAME="partitions.csv"
+
+# CPU at 240 MHz
+CONFIG_ESP32_DEFAULT_CPU_FREQ_240=y
+CONFIG_ESP32_DEFAULT_CPU_FREQ_MHZ=240
+
+# Flash size 4 MB
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+CONFIG_ESPTOOLPY_FLASHSIZE="4MB"
+
+# FreeRTOS tick = 1 ms for finer LVGL / control timing
+CONFIG_FREERTOS_HZ=1000
+
+# Increase main task stack for LVGL init
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
+
+# Bigger system event task stack
+CONFIG_ESP_SYSTEM_EVENT_TASK_STACK_SIZE=4096
+
+# Enable PSRAM if present, but do not require it
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_USE_MALLOC=y
+CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=16384
+CONFIG_SPIRAM_IGNORE_NOTFOUND=y
+
+# Optimize for performance
+CONFIG_COMPILER_OPTIMIZATION_PERF=y
+
+# Newlib: default to nano for smaller code size and ensure float support in printf
+CONFIG_NEWLIB_STDOUT_LINE_ENDING_CRLF=y
+
+# SPIFFS settings
+CONFIG_SPIFFS_PAGE_SIZE=256

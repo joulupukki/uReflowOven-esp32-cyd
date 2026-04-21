@@ -1,0 +1,7 @@
+## IDF component manager manifest for the uReflow Oven firmware.
+dependencies:
+  idf:
+    version: ">=5.4"
+  lvgl/lvgl:
+    version: "~9.2.0"
+    public: true
