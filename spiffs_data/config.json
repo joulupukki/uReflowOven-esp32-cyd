@@ -17,7 +17,7 @@
         "led": -1,
         "acc_active_low": false,
         "led_active_low": false,
-        "is_portrait": true
+        "is_portrait": false
     },
     "touch_pins": {
         "spihost": "VSPI",

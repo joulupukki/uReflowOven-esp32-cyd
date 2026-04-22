@@ -108,60 +108,64 @@ static void style_title_font(lv_obj_t *obj) {
     lv_obj_set_style_text_font(obj, &lv_font_montserrat_28, 0);
 }
 
+/* Landscape layout (320x240, USB on the left):
+ *
+ *  +-- left control column (140 wide) ---+-- chart column (176 wide) ---+
+ *  | uReflow Oven                   LED  |                              |
+ *  | Profile:  [N/A            ]         |                              |
+ *  | Time:     [00:00          ]         |        reflow chart          |
+ *  | Temp(C):  [- - -          ]         |                              |
+ *  | [Sn63/Pb37                 ▼]       |                              |
+ *  | [  ▶ Start            ]             |                              |
+ *  | [  ⚙ Settings / Stage ]             |                              |
+ *  +-------------------------------------+------------------------------+
+ */
+
+#define LEFT_COL_W 140
+#define VAL_CONT_X 58   /* x-pos of each 80-wide value container */
+#define VAL_CONT_W 80
+#define ROW_H      22
+
 /* --- Widget builders --- */
 static void build_title(void) {
     S.title_label = lv_label_create(S.scr);
-    style_title_font(S.title_label);
+    lv_obj_set_style_text_font(S.title_label, &lv_font_montserrat_16, 0);
     lv_label_set_text(S.title_label, S.cfg->title);
-    lv_obj_align(S.title_label, LV_ALIGN_TOP_LEFT, 4, 3);
+    lv_obj_align(S.title_label, LV_ALIGN_TOP_LEFT, 4, 4);
+}
+
+/* Small label+value row in the left column at a given y. */
+static void build_info_row(const char *label_text, int y,
+                           lv_obj_t **cont_out, lv_obj_t **text_out,
+                           const char *initial_value) {
+    lv_obj_t *lbl = lv_label_create(S.scr);
+    lv_label_set_text(lbl, label_text);
+    lv_obj_align(lbl, LV_ALIGN_TOP_LEFT, 4, y + 3);
+
+    lv_obj_t *cont = lv_obj_create(S.scr);
+    lv_obj_set_size(cont, VAL_CONT_W, ROW_H);
+    lv_obj_set_style_pad_all(cont, 1, 0);
+    lv_obj_align(cont, LV_ALIGN_TOP_LEFT, VAL_CONT_X, y);
+    lv_obj_clear_flag(cont, LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_t *txt = lv_label_create(cont);
+    lv_label_set_text(txt, initial_value);
+    lv_obj_center(txt);
+
+    *cont_out = cont;
+    *text_out = txt;
 }
 
 static void build_profile(void) {
-    lv_obj_t *lbl = lv_label_create(S.scr);
-    lv_label_set_text(lbl, "Profile:");
-    lv_obj_align_to(lbl, S.title_label, LV_ALIGN_OUT_BOTTOM_LEFT, -4, 3);
-
-    S.profile_cont = lv_obj_create(S.scr);
-    lv_obj_set_size(S.profile_cont, 80, 28);
-    lv_obj_set_style_pad_all(S.profile_cont, 2, 0);
-    lv_obj_align_to(S.profile_cont, lbl, LV_ALIGN_OUT_BOTTOM_LEFT, 2, 2);
-    lv_obj_clear_flag(S.profile_cont, LV_OBJ_FLAG_SCROLLABLE);
-
-    S.profile_text = lv_label_create(S.profile_cont);
-    lv_label_set_text(S.profile_text, "N/A");
-    lv_obj_center(S.profile_text);
+    build_info_row("Profile:", 28, &S.profile_cont, &S.profile_text, "N/A");
 }
 
 static void build_timer(void) {
-    lv_obj_t *lbl = lv_label_create(S.scr);
-    lv_label_set_text(lbl, "Time:");
-    lv_obj_align_to(lbl, S.profile_cont, LV_ALIGN_OUT_BOTTOM_LEFT, -2, 5);
-
-    S.timer_cont = lv_obj_create(S.scr);
-    lv_obj_set_size(S.timer_cont, 80, 28);
-    lv_obj_set_style_pad_all(S.timer_cont, 2, 0);
-    lv_obj_align_to(S.timer_cont, lbl, LV_ALIGN_OUT_BOTTOM_LEFT, 2, 2);
-    lv_obj_clear_flag(S.timer_cont, LV_OBJ_FLAG_SCROLLABLE);
-
-    S.timer_text = lv_label_create(S.timer_cont);
-    lv_label_set_text(S.timer_text, "00:00");
-    lv_obj_center(S.timer_text);
+    build_info_row("Time:", 52, &S.timer_cont, &S.timer_text, "00:00");
 }
 
 static void build_temp(void) {
-    lv_obj_t *lbl = lv_label_create(S.scr);
-    lv_label_set_text(lbl, "Temp(C):");
-    lv_obj_align_to(lbl, S.timer_cont, LV_ALIGN_OUT_BOTTOM_LEFT, -2, 5);
-
-    S.temp_cont = lv_obj_create(S.scr);
-    lv_obj_set_size(S.temp_cont, 80, 28);
-    lv_obj_set_style_pad_all(S.temp_cont, 2, 0);
-    lv_obj_align_to(S.temp_cont, lbl, LV_ALIGN_OUT_BOTTOM_LEFT, 2, 2);
-    lv_obj_clear_flag(S.temp_cont, LV_OBJ_FLAG_SCROLLABLE);
-
-    S.temp_text = lv_label_create(S.temp_cont);
-    lv_label_set_text(S.temp_text, "- - -");
-    lv_obj_center(S.temp_text);
+    build_info_row("Temp(C):", 76, &S.temp_cont, &S.temp_text, "- - -");
 }
 
 static void alloy_selector_cb(lv_event_t *e) {
@@ -173,13 +177,6 @@ static void alloy_selector_cb(lv_event_t *e) {
 }
 
 static void build_alloy_selector(void) {
-    lv_obj_t *lbl = lv_label_create(S.scr);
-    lv_label_set_text(lbl, "Solder Paste:");
-    /* Placed on the right column, below the Settings button. Previously it
-     * sat at (100, 36), colliding with the Start button which rendered on
-     * top, making the dropdown invisible. */
-    lv_obj_align(lbl, LV_ALIGN_TOP_LEFT, 96, 146);
-
     char options[PROFILE_MAX_ALLOYS * (PROFILE_NAME_LEN + 1)] = {0};
     size_t off = 0;
     for (int i = 0; i < S.profiles->count; i++) {
@@ -194,8 +191,8 @@ static void build_alloy_selector(void) {
     S.alloy_dd = lv_dropdown_create(S.scr);
     lv_dropdown_set_options(S.alloy_dd, options);
     lv_dropdown_set_selected(S.alloy_dd, S.profiles->default_index);
-    lv_obj_set_size(S.alloy_dd, 140, 32);
-    lv_obj_align(S.alloy_dd, LV_ALIGN_TOP_LEFT, 96, 166);
+    lv_obj_set_size(S.alloy_dd, LEFT_COL_W - 8, 28);
+    lv_obj_align(S.alloy_dd, LV_ALIGN_TOP_LEFT, 4, 104);
     lv_obj_add_event_cb(S.alloy_dd, alloy_selector_cb, LV_EVENT_VALUE_CHANGED, NULL);
 }
 
@@ -210,11 +207,11 @@ static void start_btn_cb(lv_event_t *e) {
 
 static void build_start_btn(void) {
     S.start_btn = lv_button_create(S.scr);
-    lv_obj_set_size(S.start_btn, 140, 60);
-    lv_obj_align(S.start_btn, LV_ALIGN_TOP_RIGHT, -4, 36);
+    lv_obj_set_size(S.start_btn, LEFT_COL_W - 8, 38);
+    lv_obj_align(S.start_btn, LV_ALIGN_TOP_LEFT, 4, 140);
     lv_obj_add_event_cb(S.start_btn, start_btn_cb, LV_EVENT_CLICKED, NULL);
     S.start_label = lv_label_create(S.start_btn);
-    style_title_font(S.start_label);
+    lv_obj_set_style_text_font(S.start_label, &lv_font_montserrat_18, 0);
     lv_label_set_text(S.start_label, LV_SYMBOL_PLAY " Start");
     lv_obj_center(S.start_label);
 }
@@ -225,8 +222,8 @@ static void settings_btn_cb(lv_event_t *e) {
 
 static void build_settings_btn(void) {
     S.settings_btn = lv_button_create(S.scr);
-    lv_obj_set_size(S.settings_btn, 140, 38);
-    lv_obj_align_to(S.settings_btn, S.start_btn, LV_ALIGN_OUT_BOTTOM_LEFT, 0, 5);
+    lv_obj_set_size(S.settings_btn, LEFT_COL_W - 8, 36);
+    lv_obj_align(S.settings_btn, LV_ALIGN_TOP_LEFT, 4, 184);
     lv_obj_add_event_cb(S.settings_btn, settings_btn_cb, LV_EVENT_CLICKED, NULL);
     S.settings_label = lv_label_create(S.settings_btn);
     lv_label_set_text(S.settings_label, LV_SYMBOL_SETTINGS " Settings");
@@ -235,12 +232,12 @@ static void build_settings_btn(void) {
 
 static void build_stage(void) {
     S.stage_cont = lv_obj_create(S.scr);
-    lv_obj_set_size(S.stage_cont, 140, 38);
-    lv_obj_align_to(S.stage_cont, S.start_btn, LV_ALIGN_OUT_BOTTOM_LEFT, 0, 5);
+    lv_obj_set_size(S.stage_cont, LEFT_COL_W - 8, 36);
+    lv_obj_align(S.stage_cont, LV_ALIGN_TOP_LEFT, 4, 184);
     lv_obj_set_style_pad_all(S.stage_cont, 2, 0);
     lv_obj_clear_flag(S.stage_cont, LV_OBJ_FLAG_SCROLLABLE);
     S.stage_label = lv_label_create(S.stage_cont);
-    style_medium_font(S.stage_label);
+    lv_obj_set_style_text_font(S.stage_label, &lv_font_montserrat_16, 0);
     lv_label_set_text(S.stage_label, "");
     lv_obj_center(S.stage_label);
     lv_obj_add_flag(S.stage_cont, LV_OBJ_FLAG_HIDDEN);
@@ -281,15 +278,17 @@ static void parse_recolor(const char *in, uint32_t *color_out, char *text_out, s
 static void build_led(void) {
     S.led = lv_led_create(S.scr);
     lv_led_set_color(S.led, lv_color_hex(0xB50F04));
-    lv_obj_set_size(S.led, 18, 18);
-    lv_obj_align(S.led, LV_ALIGN_TOP_RIGHT, -6, 6);
+    lv_obj_set_size(S.led, 14, 14);
+    /* Corner of the left column, out of the way of text. */
+    lv_obj_align(S.led, LV_ALIGN_TOP_LEFT, LEFT_COL_W - 20, 5);
     lv_led_off(S.led);
 }
 
 static void build_chart(void) {
     S.chart = lv_chart_create(S.scr);
     lv_obj_set_size(S.chart, GUI_CHART_WIDTH, GUI_CHART_HEIGHT);
-    lv_obj_align(S.chart, LV_ALIGN_BOTTOM_MID, 0, 0);
+    /* Right column, vertically centered, with a small gap from the left pane. */
+    lv_obj_align(S.chart, LV_ALIGN_TOP_LEFT, LEFT_COL_W + 4, 10);
     lv_chart_set_type(S.chart, LV_CHART_TYPE_LINE);
     S.chart_series = lv_chart_add_series(S.chart, lv_color_hex(0xFF0000),
                                          LV_CHART_AXIS_PRIMARY_Y);
@@ -555,15 +554,16 @@ static lv_obj_t *make_labeled_ta(lv_obj_t *parent, const char *label_text,
 }
 
 static void popup_pid_params(void) {
+    /* Full-screen dim overlay sized to the landscape screen. */
     s_pp.bg = lv_obj_create(S.scr);
-    lv_obj_set_size(s_pp.bg, 240, 320);
+    lv_obj_set_size(s_pp.bg, 320, 240);
     lv_obj_set_pos(s_pp.bg, 0, 0);
     lv_obj_set_style_bg_color(s_pp.bg, lv_color_hex(0x000000), 0);
     lv_obj_set_style_bg_opa(s_pp.bg, LV_OPA_50, 0);
     lv_obj_clear_flag(s_pp.bg, LV_OBJ_FLAG_SCROLLABLE);
 
     lv_obj_t *card = lv_obj_create(s_pp.bg);
-    lv_obj_set_size(card, 220, 260);
+    lv_obj_set_size(card, 300, 220);
     lv_obj_center(card);
     lv_obj_set_style_pad_all(card, 4, 0);
     lv_obj_clear_flag(card, LV_OBJ_FLAG_SCROLLABLE);
@@ -572,13 +572,14 @@ static void popup_pid_params(void) {
     lv_label_set_text(title, "Set PID Params");
     lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 2);
 
+    /* Two columns: Kp/Ki on the left, Kd/Offset on the right. */
     s_pp.kp_ta = make_labeled_ta(card, "Kp:", 28, S.pid->kp);
-    s_pp.ki_ta = make_labeled_ta(card, "Ki:", 66, S.pid->ki);
-    s_pp.kd_ta = make_labeled_ta(card, "Kd:", 104, S.pid->kd);
-    s_pp.offset_ta = make_labeled_ta(card, "Offset:", 142, S.cfg->sensor_offset);
+    s_pp.ki_ta = make_labeled_ta(card, "Ki:", 68, S.pid->ki);
+    s_pp.kd_ta = make_labeled_ta(card, "Kd:", 108, S.pid->kd);
+    s_pp.offset_ta = make_labeled_ta(card, "Offset:", 148, S.cfg->sensor_offset);
 
     lv_obj_t *save_btn = lv_button_create(card);
-    lv_obj_set_size(save_btn, 80, 32);
+    lv_obj_set_size(save_btn, 80, 28);
     lv_obj_align(save_btn, LV_ALIGN_BOTTOM_LEFT, 8, -4);
     lv_obj_t *save_lbl = lv_label_create(save_btn);
     lv_label_set_text(save_lbl, "Save");
@@ -586,7 +587,7 @@ static void popup_pid_params(void) {
     lv_obj_add_event_cb(save_btn, pid_btn_event_cb, LV_EVENT_CLICKED, NULL);
 
     lv_obj_t *cancel_btn = lv_button_create(card);
-    lv_obj_set_size(cancel_btn, 80, 32);
+    lv_obj_set_size(cancel_btn, 80, 28);
     lv_obj_align(cancel_btn, LV_ALIGN_BOTTOM_RIGHT, -8, -4);
     lv_obj_t *cancel_lbl = lv_label_create(cancel_btn);
     lv_label_set_text(cancel_lbl, "Cancel");
@@ -597,7 +598,7 @@ static void popup_pid_params(void) {
     lv_keyboard_set_mode(s_pp.kb, LV_KEYBOARD_MODE_NUMBER);
     lv_keyboard_set_textarea(s_pp.kb, s_pp.kp_ta);
     lv_obj_add_flag(s_pp.kb, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_set_size(s_pp.kb, LV_PCT(100), 100);
+    lv_obj_set_size(s_pp.kb, LV_PCT(100), 110);
     lv_obj_align(s_pp.kb, LV_ALIGN_BOTTOM_MID, 0, 0);
 
     open_popup_group(save_btn);

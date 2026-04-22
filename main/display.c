@@ -118,15 +118,17 @@ int display_init(const app_config_t *cfg) {
     ESP_ERROR_CHECK(esp_lcd_panel_reset(s_panel));
     ESP_ERROR_CHECK(esp_lcd_panel_init(s_panel));
     /* CYD ILI9341: the panel ships with colors pre-inverted relative to
-     * esp_lcd's default, so flip INVON on. Mirror X in portrait so the
-     * framebuffer orientation matches the TFT ribbon routing on this board. */
+     * esp_lcd's default, so flip INVON on. The mirror flags orient the
+     * framebuffer so that (0,0) ends up at the ribbon-corner of the TFT. */
     ESP_ERROR_CHECK(esp_lcd_panel_invert_color(s_panel, true));
     if (p->is_portrait) {
         esp_lcd_panel_swap_xy(s_panel, false);
         esp_lcd_panel_mirror(s_panel, true, false);
     } else {
+        /* Landscape with USB port on the left: rotate 90° CCW from the
+         * portrait orientation above. */
         esp_lcd_panel_swap_xy(s_panel, true);
-        esp_lcd_panel_mirror(s_panel, false, false);
+        esp_lcd_panel_mirror(s_panel, true, true);
     }
     ESP_ERROR_CHECK(esp_lcd_panel_disp_on_off(s_panel, true));
 

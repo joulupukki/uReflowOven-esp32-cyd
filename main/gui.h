@@ -12,8 +12,10 @@
 extern "C" {
 #endif
 
-#define GUI_CHART_WIDTH   240
-#define GUI_CHART_HEIGHT  120
+/* Landscape: chart fills the right ~half of the 320x240 display; controls
+ * stack on the left. The profile-line and melting-line math keys off these. */
+#define GUI_CHART_WIDTH   172
+#define GUI_CHART_HEIGHT  220
 #define GUI_CHART_TOP_PAD 10
 
 typedef struct gui_s gui_t;
