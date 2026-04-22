@@ -16,8 +16,13 @@ static const char *TAG = "buzzer";
 #define BUZZ_TIMER      LEDC_TIMER_0
 #define BUZZ_CHANNEL    LEDC_CHANNEL_0
 #define BUZZ_MODE       LEDC_LOW_SPEED_MODE
-#define BUZZ_RES        LEDC_TIMER_10_BIT   /* duty range 0..1023 */
-#define BUZZ_DUTY       900                 /* matches volume=900 in py */
+/* 8-bit duty gives the LEDC divider enough range that every RTTTL note
+ * pitch resolves cleanly. At 10-bit some notes produced
+ * "requested frequency X and duty resolution 10 can not be achieved"
+ * warnings because the computed divisor underflowed. 8-bit volume is
+ * plenty for a passive piezo buzzer. */
+#define BUZZ_RES        LEDC_TIMER_8_BIT    /* duty range 0..255 */
+#define BUZZ_DUTY       225                 /* ~88% duty, equivalent to py volume=900/1024 */
 
 static int s_pin = -1;
 static bool s_inited = false;

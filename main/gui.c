@@ -15,8 +15,11 @@
 static const char *TAG = "gui";
 
 extern SemaphoreHandle_t display_get_mutex(void);
-#define LV_LOCK()   xSemaphoreTake(display_get_mutex(), portMAX_DELAY)
-#define LV_UNLOCK() xSemaphoreGive(display_get_mutex())
+/* Recursive: gui_set_reflow_on() can be invoked from inside an LVGL event
+ * callback (where lv_timer_handler already holds this mutex) as well as
+ * from a worker task that does not. */
+#define LV_LOCK()   xSemaphoreTakeRecursive(display_get_mutex(), portMAX_DELAY)
+#define LV_UNLOCK() xSemaphoreGiveRecursive(display_get_mutex())
 
 struct gui_s {
     app_config_t *cfg;
@@ -61,34 +64,32 @@ struct gui_s {
 
 static gui_t S;
 
-/* --- Encoder (BOOT button) pseudo-indev --- */
+/* --- Encoder (BOOT button) pseudo-indev ---
+ *
+ * LVGL's encoder processor treats a PR->REL sequence as a short-press click
+ * only if PR is observed for at least a couple of read cycles. Reporting
+ * state=PR exactly once (which the first pass did) was racy: sometimes LVGL
+ * saw only the REL and the click never fired. Hold the press for several
+ * indev read cycles so LVGL has a stable press to detect. */
 static volatile int s_enc_diff = 0;
-static volatile bool s_enc_click_pending = false;
-static volatile bool s_enc_pressed = false;
+static volatile int s_enc_press_hold = 0;  /* >0 = report PR, counts down per read */
+
+#define ENC_PRESS_READS 6   /* with 5 ms LVGL tick ~= 30 ms press */
 
 static void enc_read_cb(lv_indev_t *indev, lv_indev_data_t *data) {
     (void)indev;
     data->enc_diff = s_enc_diff;
     s_enc_diff = 0;
-    if (s_enc_click_pending) {
-        if (!s_enc_pressed) {
-            data->state = LV_INDEV_STATE_PR;
-            s_enc_pressed = true;
-        } else {
-            data->state = LV_INDEV_STATE_REL;
-            s_enc_pressed = false;
-            s_enc_click_pending = false;
-        }
-    } else if (s_enc_pressed) {
-        data->state = LV_INDEV_STATE_REL;
-        s_enc_pressed = false;
+    if (s_enc_press_hold > 0) {
+        data->state = LV_INDEV_STATE_PRESSED;
+        s_enc_press_hold--;
     } else {
-        data->state = LV_INDEV_STATE_REL;
+        data->state = LV_INDEV_STATE_RELEASED;
     }
 }
 
 void gui_nav_encoder_rotate(int diff) { s_enc_diff += diff; }
-void gui_nav_encoder_click(void)      { s_enc_click_pending = true; }
+void gui_nav_encoder_click(void)      { s_enc_press_hold = ENC_PRESS_READS; }
 
 /* --- Forward decls --- */
 static void profile_detail_rebuild(void);
@@ -203,6 +204,7 @@ static void build_alloy_selector(void) {
 
 static void start_btn_cb(lv_event_t *e) {
     if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+    ESP_LOGI(TAG, "start button clicked (has_started=%d)", (int)S.has_started);
     if (S.has_started) {
         popup_confirm_stop();
     } else {
@@ -243,6 +245,12 @@ static void build_stage(void) {
     lv_obj_clear_flag(S.stage_cont, LV_OBJ_FLAG_SCROLLABLE);
     S.stage_label = lv_label_create(S.stage_cont);
     lv_obj_set_style_text_font(S.stage_label, &lv_font_montserrat_16, 0);
+    /* Give the label a fixed width smaller than its container and enable
+     * back-and-forth scroll so long stage text ("Cool Down, Open Door")
+     * cycles into view. LVGL only scrolls when the text overflows the
+     * label's set width. */
+    lv_obj_set_width(S.stage_label, LEFT_COL_W - 16);
+    lv_label_set_long_mode(S.stage_label, LV_LABEL_LONG_SCROLL);
     lv_label_set_text(S.stage_label, "");
     lv_obj_center(S.stage_label);
     lv_obj_add_flag(S.stage_cont, LV_OBJ_FLAG_HIDDEN);
@@ -482,47 +490,93 @@ void gui_show_error(const char *msg) {
     LV_UNLOCK();
 }
 
-/* --- Settings popup --- */
-static void settings_open_pid(lv_event_t *e) {
-    lv_obj_t *mbox = (lv_obj_t *)lv_event_get_user_data(e);
+/* --- Settings popup ---
+ * Custom dialog (not lv_msgbox) because msgbox won't grow wide enough on a
+ * 320x240 canvas to fit three long footer button labels without truncating. */
+static lv_obj_t *s_settings_bg = NULL;
+
+static void settings_dismiss(void) {
     close_popup_group();
-    lv_msgbox_close(mbox);
+    if (s_settings_bg) {
+        lv_obj_del(s_settings_bg);
+        s_settings_bg = NULL;
+    }
+}
+
+static void settings_open_pid(lv_event_t *e) {
+    (void)e;
+    settings_dismiss();
     popup_pid_params();
 }
 
 static void settings_close(lv_event_t *e) {
-    lv_obj_t *mbox = (lv_obj_t *)lv_event_get_user_data(e);
-    close_popup_group();
-    lv_msgbox_close(mbox);
+    (void)e;
+    settings_dismiss();
 }
 
 /* Toggle between the MAX31855 driver and the mock thermal model, persist
  * to /spiffs/config.json, then reboot so the sensor re-initializes. */
 static void settings_toggle_sensor(lv_event_t *e) {
-    lv_obj_t *mbox = (lv_obj_t *)lv_event_get_user_data(e);
+    (void)e;
     if (S.cfg->sensor_type == SENSOR_MOCK) {
         S.cfg->sensor_type = SENSOR_MAX31855;
     } else {
         S.cfg->sensor_type = SENSOR_MOCK;
     }
     config_save(S.cfg);
-    close_popup_group();
-    lv_msgbox_close(mbox);
+    settings_dismiss();
     esp_restart();
 }
 
+static lv_obj_t *settings_make_button(lv_obj_t *parent, const char *text,
+                                      int y, lv_event_cb_t cb) {
+    lv_obj_t *btn = lv_button_create(parent);
+    lv_obj_set_size(btn, 230, 34);
+    lv_obj_align(btn, LV_ALIGN_TOP_MID, 0, y);
+    lv_obj_t *lbl = lv_label_create(btn);
+    lv_label_set_text(lbl, text);
+    lv_obj_center(lbl);
+    lv_obj_add_event_cb(btn, cb, LV_EVENT_CLICKED, NULL);
+    /* Same orange focus ring used on the main screen so navigation looks
+     * consistent inside the dialog. */
+    lv_obj_set_style_outline_width(btn, 3, LV_STATE_FOCUS_KEY);
+    lv_obj_set_style_outline_color(btn, lv_color_hex(0xFF6600), LV_STATE_FOCUS_KEY);
+    lv_obj_set_style_outline_opa(btn, LV_OPA_COVER, LV_STATE_FOCUS_KEY);
+    lv_obj_set_style_outline_pad(btn, 2, LV_STATE_FOCUS_KEY);
+    return btn;
+}
+
 static void popup_settings(void) {
-    lv_obj_t *mbox = lv_msgbox_create(NULL);
-    lv_msgbox_add_title(mbox, "Settings");
-    lv_obj_t *pid_btn = lv_msgbox_add_footer_button(mbox, "Set PID Params");
+    /* Full-screen dim overlay. */
+    s_settings_bg = lv_obj_create(S.scr);
+    lv_obj_set_size(s_settings_bg, 320, 240);
+    lv_obj_set_pos(s_settings_bg, 0, 0);
+    lv_obj_set_style_bg_color(s_settings_bg, lv_color_hex(0x000000), 0);
+    lv_obj_set_style_bg_opa(s_settings_bg, LV_OPA_60, 0);
+    lv_obj_set_style_border_width(s_settings_bg, 0, 0);
+    lv_obj_set_style_pad_all(s_settings_bg, 0, 0);
+    lv_obj_clear_flag(s_settings_bg, LV_OBJ_FLAG_SCROLLABLE);
+
+    /* Card */
+    lv_obj_t *card = lv_obj_create(s_settings_bg);
+    lv_obj_set_size(card, 260, 210);
+    lv_obj_center(card);
+    lv_obj_set_style_pad_all(card, 8, 0);
+    lv_obj_clear_flag(card, LV_OBJ_FLAG_SCROLLABLE);
+
+    /* Title */
+    lv_obj_t *title = lv_label_create(card);
+    lv_obj_set_style_text_font(title, &lv_font_montserrat_18, 0);
+    lv_label_set_text(title, "Settings");
+    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 0);
+
+    /* Three stacked buttons. */
     const char *sensor_label = (S.cfg->sensor_type == SENSOR_MOCK)
         ? "Use Real Sensor" : "Use Mock Sensor";
-    lv_obj_t *sensor_btn = lv_msgbox_add_footer_button(mbox, sensor_label);
-    lv_obj_t *close_btn = lv_msgbox_add_footer_button(mbox, "Close");
-    lv_obj_add_event_cb(pid_btn, settings_open_pid, LV_EVENT_CLICKED, mbox);
-    lv_obj_add_event_cb(sensor_btn, settings_toggle_sensor, LV_EVENT_CLICKED, mbox);
-    lv_obj_add_event_cb(close_btn, settings_close, LV_EVENT_CLICKED, mbox);
-    lv_obj_center(mbox);
+    lv_obj_t *pid_btn =    settings_make_button(card, "Set PID Params", 30,  settings_open_pid);
+    lv_obj_t *sensor_btn = settings_make_button(card, sensor_label,     72,  settings_toggle_sensor);
+    lv_obj_t *close_btn =  settings_make_button(card, "Close",          114, settings_close);
+
     open_popup_group(pid_btn);
     popup_group_add(sensor_btn);
     popup_group_add(close_btn);

@@ -63,9 +63,9 @@ static void lv_tick_task(void *arg) {
 static void lv_loop_task(void *arg) {
     (void)arg;
     while (1) {
-        if (xSemaphoreTake(s_lv_mutex, portMAX_DELAY) == pdTRUE) {
+        if (xSemaphoreTakeRecursive(s_lv_mutex, portMAX_DELAY) == pdTRUE) {
             uint32_t t = lv_timer_handler();
-            xSemaphoreGive(s_lv_mutex);
+            xSemaphoreGiveRecursive(s_lv_mutex);
             vTaskDelay(pdMS_TO_TICKS(t < 5 ? 5 : (t > 50 ? 50 : t)));
         }
     }
@@ -166,7 +166,10 @@ int display_init(const app_config_t *cfg) {
     };
     esp_lcd_panel_io_register_event_callbacks(s_io, &cbs, s_lv_disp);
 
-    s_lv_mutex = xSemaphoreCreateMutex();
+    /* Recursive so a task already holding the mutex (e.g. the LVGL timer
+     * task during an event callback) can re-enter when gui_set_reflow_on()
+     * is called from inside an event handler. */
+    s_lv_mutex = xSemaphoreCreateRecursiveMutex();
 
     xTaskCreate(lv_tick_task, "lv_tick", 2048, NULL, 10, NULL);
 

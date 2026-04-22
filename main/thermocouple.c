@@ -11,11 +11,20 @@
 
 static const char *TAG = "tc";
 
-/* Mock parameters - mirror the Python mock_sensor.py */
+/* Mock parameters. A first-order thermal model can't match both the
+ * aggressive early ramp (25 -> 100 in 30s) and the gentler soak plateau of
+ * a real reflow profile with a single tau; these values are the best
+ * compromise for a credible end-to-end Sn63/Pb37 demo:
+ *   - TAU_HEAT 80s lets the mock climb fast enough in preheat to keep up
+ *     with the profile, with a small overshoot.
+ *   - MAX 280 C gives headroom so PID can drive through the reflow peak
+ *     (235 C) without the first-order ceiling clamping it.
+ *   - TAU_COOL 250s reflects the door-open cool-down rate of a small oven
+ *     so the cooling tail tracks the profile's descent. */
 #define MOCK_AMBIENT   25.0
-#define MOCK_MAX       260.0
-#define MOCK_TAU_HEAT  130.0
-#define MOCK_TAU_COOL  600.0
+#define MOCK_MAX       280.0
+#define MOCK_TAU_HEAT  80.0
+#define MOCK_TAU_COOL  250.0
 
 static spi_device_handle_t s_spi = NULL;
 static int s_cs_pin = -1;

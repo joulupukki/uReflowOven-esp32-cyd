@@ -117,10 +117,20 @@ static void reflow_temp_control(oven_control_t *o) {
     if (o->state == OVEN_SOAK && temp >= p->reflow[1])
         set_state(o, OVEN_REFLOW);
     if (o->state == OVEN_REFLOW
-        && temp >= p->cool[1]
         && o->reflow_start_us > 0
-        && (now_s() * 1000000 - o->reflow_start_us) / 1000000
+        && (now_us() - o->reflow_start_us) / 1000000
             >= (p->cool[0] - p->reflow[0] - 15)) {
+        /* Time-based only. The MicroPython original also gated on
+         * `temp >= cool[1]`, but that gate would leave the state machine
+         * pinned in REFLOW whenever the TC momentarily read below the melt
+         * point (PID chatter on the mock, a brief draft on real hardware).
+         *
+         * The 15-second early-cool margin is retained from the upstream
+         * oven_control.py; the MicroPython author tuned it in experimentally
+         * (0 -> 20 -> 15 across two commits) to compensate for the heating
+         * element's thermal inertia: dropping the SSR 15 s before the
+         * profile's cool breakpoint lets the element stop radiating in time
+         * for the actual bead temperature to track the intended peak. */
         set_state(o, OVEN_COOL);
     }
     if (o->state == OVEN_COOL) {
