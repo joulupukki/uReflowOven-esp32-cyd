@@ -22,7 +22,7 @@ static const char *TAG = "app";
 
 static app_config_t s_cfg;
 static profile_loader_t s_profiles;
-static pid_t s_pid;
+static pid_ctrl_t s_pid;
 static thermocouple_t s_tc;
 static heater_t s_heater;
 static oven_control_t s_oven;

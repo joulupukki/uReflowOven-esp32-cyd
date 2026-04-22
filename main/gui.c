@@ -20,7 +20,7 @@ extern SemaphoreHandle_t display_get_mutex(void);
 struct gui_s {
     app_config_t *cfg;
     profile_loader_t *profiles;
-    pid_t *pid;
+    pid_ctrl_t *pid;
     thermocouple_t *sensor;
     oven_control_t *oven;
 
@@ -237,11 +237,42 @@ static void build_stage(void) {
     lv_obj_set_style_pad_all(S.stage_cont, 2, 0);
     lv_obj_clear_flag(S.stage_cont, LV_OBJ_FLAG_SCROLLABLE);
     S.stage_label = lv_label_create(S.stage_cont);
-    lv_label_set_recolor(S.stage_label, true);
     style_medium_font(S.stage_label);
     lv_label_set_text(S.stage_label, "");
     lv_obj_center(S.stage_label);
     lv_obj_add_flag(S.stage_cont, LV_OBJ_FLAG_HIDDEN);
+}
+
+/* Strip the "#RRGGBB text#" recolor markup that the Python code used; LVGL 9
+ * removed label recolor. Extracts both the hex color and the trailing text. */
+static void parse_recolor(const char *in, uint32_t *color_out, char *text_out, size_t out_sz) {
+    *color_out = 0xFFFFFF;
+    if (!in || *in != '#') {
+        strncpy(text_out, in ? in : "", out_sz - 1);
+        text_out[out_sz - 1] = '\0';
+        return;
+    }
+    const char *p = in + 1;
+    uint32_t c = 0;
+    int n = 0;
+    while (*p && *p != ' ' && n < 6) {
+        char ch = *p++;
+        int v = 0;
+        if (ch >= '0' && ch <= '9') v = ch - '0';
+        else if (ch >= 'A' && ch <= 'F') v = ch - 'A' + 10;
+        else if (ch >= 'a' && ch <= 'f') v = ch - 'a' + 10;
+        else { break; }
+        c = (c << 4) | v;
+        n++;
+    }
+    if (n == 6) *color_out = c;
+    while (*p == ' ') p++;
+    const char *end = p + strlen(p);
+    while (end > p && (*(end - 1) == '#' || *(end - 1) == ' ')) end--;
+    size_t len = (size_t)(end - p);
+    if (len >= out_sz) len = out_sz - 1;
+    memcpy(text_out, p, len);
+    text_out[len] = '\0';
 }
 
 static void build_led(void) {
@@ -322,9 +353,9 @@ static void draw_melting_line(void) {
     }
 
     lv_obj_t *melt_lbl = lv_label_create(S.dashed_cont);
-    lv_label_set_recolor(melt_lbl, true);
-    char buf[32];
-    snprintf(buf, sizeof(buf), "#FF6833 %d#", p->melting_point);
+    lv_obj_set_style_text_color(melt_lbl, lv_color_hex(0xFF6833), 0);
+    char buf[16];
+    snprintf(buf, sizeof(buf), "%d", p->melting_point);
     lv_label_set_text(melt_lbl, buf);
     lv_obj_align(melt_lbl, LV_ALIGN_TOP_LEFT, 8, -14);
 }
@@ -375,59 +406,72 @@ static void close_popup_group(void) {
 }
 
 /* --- Confirm stop popup --- */
-static void confirm_stop_cb(lv_event_t *e) {
-    lv_obj_t *mbox = lv_event_get_current_target(e);
-    const char *btn = lv_msgbox_get_active_btn_text(mbox);
-    if (btn && strcmp(btn, "OK") == 0) {
-        gui_set_reflow_on(false);
-    }
+static void confirm_stop_ok(lv_event_t *e) {
+    lv_obj_t *mbox = (lv_obj_t *)lv_event_get_user_data(e);
+    gui_set_reflow_on(false);
+    close_popup_group();
+    lv_msgbox_close(mbox);
+}
+
+static void confirm_stop_cancel(lv_event_t *e) {
+    lv_obj_t *mbox = (lv_obj_t *)lv_event_get_user_data(e);
     close_popup_group();
     lv_msgbox_close(mbox);
 }
 
 static void popup_confirm_stop(void) {
-    static const char *btns[] = { "OK", "Cancel", NULL };
-    lv_obj_t *mbox = lv_msgbox_create(NULL, "Stop?",
-                                      "Do you really want to stop the soldering process?",
-                                      btns, true);
+    lv_obj_t *mbox = lv_msgbox_create(NULL);
+    lv_msgbox_add_title(mbox, "Stop?");
+    lv_msgbox_add_text(mbox, "Do you really want to stop the soldering process?");
+    lv_obj_t *ok = lv_msgbox_add_footer_button(mbox, "OK");
+    lv_obj_t *cancel = lv_msgbox_add_footer_button(mbox, "Cancel");
+    lv_obj_add_event_cb(ok, confirm_stop_ok, LV_EVENT_CLICKED, mbox);
+    lv_obj_add_event_cb(cancel, confirm_stop_cancel, LV_EVENT_CLICKED, mbox);
     lv_obj_center(mbox);
-    lv_obj_add_event_cb(mbox, confirm_stop_cb, LV_EVENT_VALUE_CHANGED, NULL);
-    open_popup_group(mbox);
+    open_popup_group(ok);
 }
 
-static void popup_error_cb(lv_event_t *e) {
-    lv_obj_t *mbox = lv_event_get_current_target(e);
+static void error_close_cb(lv_event_t *e) {
+    lv_obj_t *mbox = (lv_obj_t *)lv_event_get_user_data(e);
     close_popup_group();
     lv_msgbox_close(mbox);
 }
 
 void gui_show_error(const char *msg) {
     LV_LOCK();
-    static const char *btns[] = { "OK", NULL };
-    lv_obj_t *mbox = lv_msgbox_create(NULL, "Error", msg, btns, true);
+    lv_obj_t *mbox = lv_msgbox_create(NULL);
+    lv_msgbox_add_title(mbox, "Error");
+    lv_msgbox_add_text(mbox, msg ? msg : "");
+    lv_obj_t *ok = lv_msgbox_add_footer_button(mbox, "OK");
+    lv_obj_add_event_cb(ok, error_close_cb, LV_EVENT_CLICKED, mbox);
     lv_obj_center(mbox);
-    lv_obj_add_event_cb(mbox, popup_error_cb, LV_EVENT_VALUE_CHANGED, NULL);
-    open_popup_group(mbox);
+    open_popup_group(ok);
     LV_UNLOCK();
 }
 
 /* --- Settings popup --- */
-static void settings_popup_cb(lv_event_t *e) {
-    lv_obj_t *mbox = lv_event_get_current_target(e);
-    const char *btn = lv_msgbox_get_active_btn_text(mbox);
+static void settings_open_pid(lv_event_t *e) {
+    lv_obj_t *mbox = (lv_obj_t *)lv_event_get_user_data(e);
     close_popup_group();
     lv_msgbox_close(mbox);
-    if (btn && strcmp(btn, "Set PID Params") == 0) {
-        popup_pid_params();
-    }
+    popup_pid_params();
+}
+
+static void settings_close(lv_event_t *e) {
+    lv_obj_t *mbox = (lv_obj_t *)lv_event_get_user_data(e);
+    close_popup_group();
+    lv_msgbox_close(mbox);
 }
 
 static void popup_settings(void) {
-    static const char *btns[] = { "Set PID Params", "\n", "Close", NULL };
-    lv_obj_t *mbox = lv_msgbox_create(NULL, "Settings", "", btns, true);
+    lv_obj_t *mbox = lv_msgbox_create(NULL);
+    lv_msgbox_add_title(mbox, "Settings");
+    lv_obj_t *pid_btn = lv_msgbox_add_footer_button(mbox, "Set PID Params");
+    lv_obj_t *close_btn = lv_msgbox_add_footer_button(mbox, "Close");
+    lv_obj_add_event_cb(pid_btn, settings_open_pid, LV_EVENT_CLICKED, mbox);
+    lv_obj_add_event_cb(close_btn, settings_close, LV_EVENT_CLICKED, mbox);
     lv_obj_center(mbox);
-    lv_obj_add_event_cb(mbox, settings_popup_cb, LV_EVENT_VALUE_CHANGED, NULL);
-    open_popup_group(mbox);
+    open_popup_group(pid_btn);
 }
 
 /* --- PID popup --- */
@@ -615,7 +659,11 @@ void gui_update_timer(int sec) {
 
 void gui_update_stage(const char *recolor) {
     LV_LOCK();
-    lv_label_set_text(S.stage_label, recolor ? recolor : "");
+    char text[64];
+    uint32_t color = 0xFFFFFF;
+    parse_recolor(recolor, &color, text, sizeof(text));
+    lv_label_set_text(S.stage_label, text);
+    lv_obj_set_style_text_color(S.stage_label, lv_color_hex(color), 0);
     LV_UNLOCK();
 }
 
@@ -648,7 +696,7 @@ void gui_set_process_callbacks(void *ctx, gui_start_cb_t start_cb, gui_stop_cb_t
     S.stop_cb = stop_cb;
 }
 
-void gui_init(app_config_t *cfg, profile_loader_t *profiles, pid_t *pid,
+void gui_init(app_config_t *cfg, profile_loader_t *profiles, pid_ctrl_t *pid,
               thermocouple_t *sensor, oven_control_t *oven) {
     memset(&S, 0, sizeof(S));
     S.cfg = cfg;

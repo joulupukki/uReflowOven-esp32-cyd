@@ -21,7 +21,7 @@ typedef struct gui_s gui_t;
 typedef void (*gui_start_cb_t)(void *ctx);
 typedef void (*gui_stop_cb_t)(void *ctx);
 
-void gui_init(app_config_t *cfg, profile_loader_t *profiles, pid_t *pid,
+void gui_init(app_config_t *cfg, profile_loader_t *profiles, pid_ctrl_t *pid,
               thermocouple_t *sensor, oven_control_t *oven);
 
 void gui_set_process_callbacks(void *ctx, gui_start_cb_t start_cb, gui_stop_cb_t stop_cb);

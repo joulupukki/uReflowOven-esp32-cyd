@@ -17,6 +17,9 @@ idf_component_register(
     REQUIRES
         driver
         esp_lcd
+        esp_driver_gpio
+        esp_driver_ledc
+        esp_driver_spi
         spiffs
         nvs_flash
         json

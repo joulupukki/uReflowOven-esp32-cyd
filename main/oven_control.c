@@ -206,7 +206,7 @@ static void control_task(void *arg) {
 void oven_control_init(oven_control_t *o,
                        heater_t *heater,
                        thermocouple_t *sensor,
-                       pid_t *pid,
+                       pid_ctrl_t *pid,
                        profile_loader_t *profiles,
                        app_config_t *config) {
     memset(o, 0, sizeof(*o));

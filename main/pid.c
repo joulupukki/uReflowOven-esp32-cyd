@@ -2,7 +2,7 @@
 
 #include <string.h>
 
-void pid_init(pid_t *pid, double kp, double ki, double kd) {
+void pid_init(pid_ctrl_t *pid, double kp, double ki, double kd) {
     memset(pid, 0, sizeof(*pid));
     pid->kp = pid->kp_backup = kp;
     pid->ki = pid->ki_backup = ki;
@@ -10,7 +10,7 @@ void pid_init(pid_t *pid, double kp, double ki, double kd) {
     pid->first_run = true;
 }
 
-double pid_update(pid_t *pid, double temp, double setpoint) {
+double pid_update(pid_ctrl_t *pid, double temp, double setpoint) {
     double error = setpoint - temp;
     if (pid->first_run) {
         pid->last_error = error;
@@ -27,11 +27,11 @@ double pid_update(pid_t *pid, double temp, double setpoint) {
     return pid->last_output;
 }
 
-void pid_ki_enable(pid_t *pid, bool enable) {
+void pid_ki_enable(pid_ctrl_t *pid, bool enable) {
     pid->ki_is_enabled = enable;
 }
 
-void pid_reset(pid_t *pid, double kp, double ki, double kd) {
+void pid_reset(pid_ctrl_t *pid, double kp, double ki, double kd) {
     if (kp != 0.0 || ki != 0.0 || kd != 0.0) {
         pid->kp = kp;
         pid->ki = ki;
