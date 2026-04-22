@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "esp_log.h"
+#include "esp_system.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -495,15 +496,35 @@ static void settings_close(lv_event_t *e) {
     lv_msgbox_close(mbox);
 }
 
+/* Toggle between the MAX31855 driver and the mock thermal model, persist
+ * to /spiffs/config.json, then reboot so the sensor re-initializes. */
+static void settings_toggle_sensor(lv_event_t *e) {
+    lv_obj_t *mbox = (lv_obj_t *)lv_event_get_user_data(e);
+    if (S.cfg->sensor_type == SENSOR_MOCK) {
+        S.cfg->sensor_type = SENSOR_MAX31855;
+    } else {
+        S.cfg->sensor_type = SENSOR_MOCK;
+    }
+    config_save(S.cfg);
+    close_popup_group();
+    lv_msgbox_close(mbox);
+    esp_restart();
+}
+
 static void popup_settings(void) {
     lv_obj_t *mbox = lv_msgbox_create(NULL);
     lv_msgbox_add_title(mbox, "Settings");
     lv_obj_t *pid_btn = lv_msgbox_add_footer_button(mbox, "Set PID Params");
+    const char *sensor_label = (S.cfg->sensor_type == SENSOR_MOCK)
+        ? "Use Real Sensor" : "Use Mock Sensor";
+    lv_obj_t *sensor_btn = lv_msgbox_add_footer_button(mbox, sensor_label);
     lv_obj_t *close_btn = lv_msgbox_add_footer_button(mbox, "Close");
     lv_obj_add_event_cb(pid_btn, settings_open_pid, LV_EVENT_CLICKED, mbox);
+    lv_obj_add_event_cb(sensor_btn, settings_toggle_sensor, LV_EVENT_CLICKED, mbox);
     lv_obj_add_event_cb(close_btn, settings_close, LV_EVENT_CLICKED, mbox);
     lv_obj_center(mbox);
     open_popup_group(pid_btn);
+    popup_group_add(sensor_btn);
     popup_group_add(close_btn);
 }
 
