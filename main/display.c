@@ -43,7 +43,12 @@ static bool on_color_trans_done(esp_lcd_panel_io_handle_t io,
 }
 
 static void lv_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map) {
+    (void)disp;
     int x1 = area->x1, y1 = area->y1, x2 = area->x2 + 1, y2 = area->y2 + 1;
+    /* esp_lcd writes 16-bit pixels big-endian; LVGL produces them in native
+     * (little-endian) order on ESP32. Swap before handing them to the panel. */
+    uint32_t pixels = (uint32_t)((x2 - x1) * (y2 - y1));
+    lv_draw_sw_rgb565_swap(px_map, pixels);
     esp_lcd_panel_draw_bitmap(s_panel, x1, y1, x2, y2, px_map);
 }
 
@@ -112,14 +117,16 @@ int display_init(const app_config_t *cfg) {
 
     ESP_ERROR_CHECK(esp_lcd_panel_reset(s_panel));
     ESP_ERROR_CHECK(esp_lcd_panel_init(s_panel));
-    ESP_ERROR_CHECK(esp_lcd_panel_invert_color(s_panel, false));
-    /* Portrait: swap_xy=false, mirror (x=false, y=false). Landscape: swap_xy=true, mirror_x=true */
+    /* CYD ILI9341: the panel ships with colors pre-inverted relative to
+     * esp_lcd's default, so flip INVON on. Mirror X in portrait so the
+     * framebuffer orientation matches the TFT ribbon routing on this board. */
+    ESP_ERROR_CHECK(esp_lcd_panel_invert_color(s_panel, true));
     if (p->is_portrait) {
         esp_lcd_panel_swap_xy(s_panel, false);
-        esp_lcd_panel_mirror(s_panel, false, false);
+        esp_lcd_panel_mirror(s_panel, true, false);
     } else {
         esp_lcd_panel_swap_xy(s_panel, true);
-        esp_lcd_panel_mirror(s_panel, true, false);
+        esp_lcd_panel_mirror(s_panel, false, false);
     }
     ESP_ERROR_CHECK(esp_lcd_panel_disp_on_off(s_panel, true));
 
@@ -127,6 +134,16 @@ int display_init(const app_config_t *cfg) {
     lv_init();
 
     s_lv_disp = lv_display_create(s_w, s_h);
+
+    /* Force the light theme. Without this LVGL's managed-component default
+     * leaves the screen in dark mode, so the white MicroPython look becomes
+     * charcoal-grey on the hardware. */
+    lv_theme_t *theme = lv_theme_default_init(s_lv_disp,
+                                              lv_palette_main(LV_PALETTE_BLUE),
+                                              lv_palette_main(LV_PALETTE_RED),
+                                              false,  /* dark = false */
+                                              LV_FONT_DEFAULT);
+    lv_display_set_theme(s_lv_disp, theme);
 
     size_t buf_px = s_w * 40;
     lv_color_t *buf1 = heap_caps_malloc(buf_px * sizeof(lv_color_t), MALLOC_CAP_DMA);

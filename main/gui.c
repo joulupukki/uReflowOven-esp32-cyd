@@ -175,7 +175,10 @@ static void alloy_selector_cb(lv_event_t *e) {
 static void build_alloy_selector(void) {
     lv_obj_t *lbl = lv_label_create(S.scr);
     lv_label_set_text(lbl, "Solder Paste:");
-    lv_obj_align(lbl, LV_ALIGN_TOP_LEFT, 100, 36);
+    /* Placed on the right column, below the Settings button. Previously it
+     * sat at (100, 36), colliding with the Start button which rendered on
+     * top, making the dropdown invisible. */
+    lv_obj_align(lbl, LV_ALIGN_TOP_LEFT, 96, 146);
 
     char options[PROFILE_MAX_ALLOYS * (PROFILE_NAME_LEN + 1)] = {0};
     size_t off = 0;
@@ -191,8 +194,8 @@ static void build_alloy_selector(void) {
     S.alloy_dd = lv_dropdown_create(S.scr);
     lv_dropdown_set_options(S.alloy_dd, options);
     lv_dropdown_set_selected(S.alloy_dd, S.profiles->default_index);
-    lv_obj_set_width(S.alloy_dd, 140);
-    lv_obj_align_to(S.alloy_dd, lbl, LV_ALIGN_OUT_BOTTOM_LEFT, 0, 2);
+    lv_obj_set_size(S.alloy_dd, 140, 32);
+    lv_obj_align(S.alloy_dd, LV_ALIGN_TOP_LEFT, 96, 166);
     lv_obj_add_event_cb(S.alloy_dd, alloy_selector_cb, LV_EVENT_VALUE_CHANGED, NULL);
 }
 
@@ -322,42 +325,46 @@ static void draw_profile_line(void) {
     lv_obj_align(S.line, LV_ALIGN_BOTTOM_LEFT, 0, 0);
 }
 
+static lv_obj_t *s_melt_label = NULL;
+
 static void draw_melting_line(void) {
     const reflow_profile_t *p = profiles_current(S.profiles);
     if (!p) return;
     int y_from_bottom = profiles_melting_y(p, GUI_CHART_WIDTH, GUI_CHART_HEIGHT, GUI_CHART_TOP_PAD);
+
     if (S.dashed_cont) {
         lv_obj_del(S.dashed_cont);
         S.dashed_cont = NULL;
     }
-    S.dashed_cont = lv_obj_create(S.chart);
-    lv_obj_remove_style_all(S.dashed_cont);
-    lv_obj_set_size(S.dashed_cont, GUI_CHART_WIDTH, 20);
-    lv_obj_align(S.dashed_cont, LV_ALIGN_BOTTOM_MID, 0, -y_from_bottom + 10);
-    lv_obj_clear_flag(S.dashed_cont, LV_OBJ_FLAG_SCROLLABLE);
-
-    static lv_point_precise_t dash_pts[2 * 10];
-    int segments = 10;
-    int dash_w = GUI_CHART_WIDTH / (segments * 2 - 1);
-    for (int i = 0; i < segments; i++) {
-        lv_obj_t *dl = lv_line_create(S.dashed_cont);
-        lv_point_precise_t pts[2] = {
-            { 0, 0 },
-            { dash_w, 0 }
-        };
-        (void)dash_pts;
-        lv_line_set_points(dl, pts, 2);
-        lv_obj_set_style_line_color(dl, lv_color_hex(0xFF6833), 0);
-        lv_obj_set_style_line_width(dl, 3, 0);
-        lv_obj_align(dl, LV_ALIGN_LEFT_MID, dash_w * i * 2, 0);
+    if (s_melt_label) {
+        lv_obj_del(s_melt_label);
+        s_melt_label = NULL;
     }
 
-    lv_obj_t *melt_lbl = lv_label_create(S.dashed_cont);
-    lv_obj_set_style_text_color(melt_lbl, lv_color_hex(0xFF6833), 0);
+    /* Single horizontal line with LVGL 9 dash style. Parented to the chart
+     * so it scrolls with it. y=0 on the chart's content area is the top;
+     * use (chart_h - y_from_bottom) to invert. */
+    static lv_point_precise_t pts[2];
+    pts[0].x = 0;
+    pts[0].y = GUI_CHART_HEIGHT - y_from_bottom;
+    pts[1].x = GUI_CHART_WIDTH;
+    pts[1].y = GUI_CHART_HEIGHT - y_from_bottom;
+
+    S.dashed_cont = lv_line_create(S.chart);
+    lv_line_set_points(S.dashed_cont, pts, 2);
+    lv_obj_set_style_line_color(S.dashed_cont, lv_color_hex(0xFF6833), 0);
+    lv_obj_set_style_line_width(S.dashed_cont, 2, 0);
+    lv_obj_set_style_line_dash_width(S.dashed_cont, 10, 0);
+    lv_obj_set_style_line_dash_gap(S.dashed_cont, 6, 0);
+    lv_obj_align(S.dashed_cont, LV_ALIGN_TOP_LEFT, 0, 0);
+
+    s_melt_label = lv_label_create(S.chart);
+    lv_obj_set_style_text_color(s_melt_label, lv_color_hex(0xFF6833), 0);
     char buf[16];
     snprintf(buf, sizeof(buf), "%d", p->melting_point);
-    lv_label_set_text(melt_lbl, buf);
-    lv_obj_align(melt_lbl, LV_ALIGN_TOP_LEFT, 8, -14);
+    lv_label_set_text(s_melt_label, buf);
+    lv_obj_align(s_melt_label, LV_ALIGN_TOP_LEFT, 8,
+                 GUI_CHART_HEIGHT - y_from_bottom - 16);
 }
 
 static void chart_clear(void) {
@@ -387,13 +394,23 @@ static void profile_detail_rebuild(void) {
 /* --- Popup groups --- */
 static lv_group_t *s_popup_group = NULL;
 
+/* Add `focus_target` to a fresh popup navigation group. Call
+ * popup_group_add() for each additional focusable button so encoder rotation
+ * can cycle between them. */
 static void open_popup_group(lv_obj_t *focus_target) {
     if (!S.enc_indev) return;
     s_popup_group = lv_group_create();
     lv_group_set_wrap(s_popup_group, true);
     lv_group_add_obj(s_popup_group, focus_target);
     lv_indev_set_group(S.enc_indev, s_popup_group);
-    lv_group_set_editing(s_popup_group, true);
+    lv_group_focus_obj(focus_target);
+    /* Non-editing mode so single-press rotates focus between buttons. */
+    lv_group_set_editing(s_popup_group, false);
+}
+
+static void popup_group_add(lv_obj_t *obj) {
+    if (!s_popup_group) return;
+    lv_group_add_obj(s_popup_group, obj);
 }
 
 static void close_popup_group(void) {
@@ -429,6 +446,7 @@ static void popup_confirm_stop(void) {
     lv_obj_add_event_cb(cancel, confirm_stop_cancel, LV_EVENT_CLICKED, mbox);
     lv_obj_center(mbox);
     open_popup_group(ok);
+    popup_group_add(cancel);
 }
 
 static void error_close_cb(lv_event_t *e) {
@@ -472,6 +490,7 @@ static void popup_settings(void) {
     lv_obj_add_event_cb(close_btn, settings_close, LV_EVENT_CLICKED, mbox);
     lv_obj_center(mbox);
     open_popup_group(pid_btn);
+    popup_group_add(close_btn);
 }
 
 /* --- PID popup --- */
@@ -582,6 +601,11 @@ static void popup_pid_params(void) {
     lv_obj_align(s_pp.kb, LV_ALIGN_BOTTOM_MID, 0, 0);
 
     open_popup_group(save_btn);
+    popup_group_add(cancel_btn);
+    popup_group_add(s_pp.kp_ta);
+    popup_group_add(s_pp.ki_ta);
+    popup_group_add(s_pp.kd_ta);
+    popup_group_add(s_pp.offset_ta);
 }
 
 /* --- Start/Stop state helpers --- */
