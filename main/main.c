@@ -5,6 +5,7 @@
 #include "buzzer.h"
 #include "config.h"
 #include "display.h"
+#include "driver/gpio.h"
 #include "esp_log.h"
 #include "esp_spiffs.h"
 #include "freertos/FreeRTOS.h"
@@ -44,6 +45,27 @@ static void mount_spiffs(void) {
     ESP_LOGI(TAG, "SPIFFS mounted: %u used / %u total", (unsigned)used, (unsigned)total);
 }
 
+/* CYD back-panel RGB LED (active-low): GPIO 4 = Red, 16 = Green, 17 = Blue.
+ * Held high = element off. */
+#define CYD_LED_R GPIO_NUM_4
+#define CYD_LED_G GPIO_NUM_16
+#define CYD_LED_B GPIO_NUM_17
+
+static void cyd_rgb_led_init(void) {
+    const gpio_num_t pins[] = { CYD_LED_R, CYD_LED_G, CYD_LED_B };
+    for (size_t i = 0; i < sizeof(pins) / sizeof(pins[0]); i++) {
+        gpio_reset_pin(pins[i]);
+        gpio_set_direction(pins[i], GPIO_MODE_OUTPUT);
+        gpio_set_level(pins[i], 1);  /* off */
+    }
+}
+
+static void cyd_rgb_set(bool r, bool g, bool b) {
+    gpio_set_level(CYD_LED_R, r ? 0 : 1);
+    gpio_set_level(CYD_LED_G, g ? 0 : 1);
+    gpio_set_level(CYD_LED_B, b ? 0 : 1);
+}
+
 /* Background task continually reads the sensor and pushes to the GUI. */
 static void sensor_display_task(void *arg) {
     (void)arg;
@@ -67,7 +89,8 @@ static void on_chart(void *ctx, const int *pts, int n) { (void)ctx; gui_update_c
 static void on_finished(void *ctx) { (void)ctx; gui_set_reflow_on(false); }
 static void on_emergency(void *ctx, const char *msg) { (void)ctx; gui_show_error(msg); }
 
-/* LED sync: track heater state and reflect on GUI LED. */
+/* LED sync: track heater state and reflect on both the on-screen LED and
+ * the CYD back-panel RGB LED (red when heating). */
 static void led_task(void *arg) {
     (void)arg;
     bool last = false;
@@ -75,6 +98,7 @@ static void led_task(void *arg) {
         bool on = heater_is_on(&s_heater);
         if (on != last) {
             gui_update_led(on);
+            cyd_rgb_set(on, false, false);
             last = on;
         }
         vTaskDelay(pdMS_TO_TICKS(100));
@@ -92,6 +116,8 @@ static void on_btn_long(void)   { gui_nav_encoder_click(); }
 
 void app_main(void) {
     ESP_LOGI(TAG, "uReflow Oven starting up");
+
+    cyd_rgb_led_init();
 
     esp_err_t nvs_ret = nvs_flash_init();
     if (nvs_ret == ESP_ERR_NVS_NO_FREE_PAGES || nvs_ret == ESP_ERR_NVS_NEW_VERSION_FOUND) {

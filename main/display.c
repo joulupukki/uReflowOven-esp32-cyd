@@ -117,10 +117,11 @@ int display_init(const app_config_t *cfg) {
 
     ESP_ERROR_CHECK(esp_lcd_panel_reset(s_panel));
     ESP_ERROR_CHECK(esp_lcd_panel_init(s_panel));
-    /* CYD ILI9341: the panel ships with colors pre-inverted relative to
-     * esp_lcd's default, so flip INVON on. The mirror flags orient the
-     * framebuffer so that (0,0) ends up at the ribbon-corner of the TFT. */
-    ESP_ERROR_CHECK(esp_lcd_panel_invert_color(s_panel, true));
+    /* With RGB565 byte-swap applied in the flush callback, the ILI9341 on
+     * the CYD renders colors correctly with INVON off. Turning it on here
+     * produces the "photo-negative" look: yellow buttons instead of blue,
+     * dark screen instead of light. */
+    ESP_ERROR_CHECK(esp_lcd_panel_invert_color(s_panel, false));
     if (p->is_portrait) {
         esp_lcd_panel_swap_xy(s_panel, false);
         esp_lcd_panel_mirror(s_panel, true, false);

@@ -145,6 +145,10 @@ static void build_info_row(const char *label_text, int y,
     lv_obj_t *cont = lv_obj_create(S.scr);
     lv_obj_set_size(cont, VAL_CONT_W, ROW_H);
     lv_obj_set_style_pad_all(cont, 1, 0);
+    /* Explicit border; the managed-component default theme strips it. */
+    lv_obj_set_style_border_width(cont, 1, 0);
+    lv_obj_set_style_border_color(cont, lv_color_hex(0x888888), 0);
+    lv_obj_set_style_radius(cont, 3, 0);
     lv_obj_align(cont, LV_ALIGN_TOP_LEFT, VAL_CONT_X, y);
     lv_obj_clear_flag(cont, LV_OBJ_FLAG_SCROLLABLE);
 
@@ -287,14 +291,22 @@ static void build_led(void) {
 static void build_chart(void) {
     S.chart = lv_chart_create(S.scr);
     lv_obj_set_size(S.chart, GUI_CHART_WIDTH, GUI_CHART_HEIGHT);
-    /* Right column, vertically centered, with a small gap from the left pane. */
+    /* Right column, with a small gap from the left pane. */
     lv_obj_align(S.chart, LV_ALIGN_TOP_LEFT, LEFT_COL_W + 4, 10);
     lv_chart_set_type(S.chart, LV_CHART_TYPE_LINE);
     S.chart_series = lv_chart_add_series(S.chart, lv_color_hex(0xFF0000),
                                          LV_CHART_AXIS_PRIMARY_Y);
-    lv_obj_set_style_line_width(S.chart, 3, LV_PART_ITEMS);
-    lv_obj_set_style_pad_all(S.chart, 2, 0);
-    lv_chart_set_update_mode(S.chart, LV_CHART_UPDATE_MODE_SHIFT);
+    lv_obj_set_style_line_width(S.chart, 2, LV_PART_ITEMS);
+    /* Zero inner padding: the profile-line overlay uses chart coords that
+     * assume (0,0) is the very top-left of the chart's content. */
+    lv_obj_set_style_pad_all(S.chart, 0, 0);
+    lv_obj_set_style_border_width(S.chart, 1, 0);
+    lv_obj_set_style_border_color(S.chart, lv_color_hex(0x666666), 0);
+    lv_obj_set_style_radius(S.chart, 2, 0);
+    /* Don't scroll or shift: we set every point explicitly from the control
+     * task and the point count matches the profile's total duration. */
+    lv_chart_set_update_mode(S.chart, LV_CHART_UPDATE_MODE_CIRCULAR);
+    lv_obj_clear_flag(S.chart, LV_OBJ_FLAG_SCROLLABLE);
 }
 
 static void draw_profile_line(void) {
@@ -318,10 +330,13 @@ static void draw_profile_line(void) {
     S.line = lv_line_create(S.chart);
     lv_line_set_points(S.line, S.line_points, n);
     lv_obj_set_style_line_color(S.line, lv_color_hex(0x008000), 0);
-    lv_obj_set_style_line_width(S.line, 3, 0);
+    lv_obj_set_style_line_width(S.line, 2, 0);
     lv_obj_set_style_line_rounded(S.line, true, 0);
     lv_obj_set_style_line_opa(S.line, LV_OPA_50, 0);
-    lv_obj_align(S.line, LV_ALIGN_BOTTOM_LEFT, 0, 0);
+    /* With chart pad=0, (0,0) is the top-left of the plotting area. Our
+     * points already span 0..CHART_WIDTH on x and 0..CHART_HEIGHT on y after
+     * the top-bottom inversion above, so anchor at top-left. */
+    lv_obj_align(S.line, LV_ALIGN_TOP_LEFT, 0, 0);
 }
 
 static lv_obj_t *s_melt_label = NULL;
@@ -754,6 +769,26 @@ void gui_init(app_config_t *cfg, profile_loader_t *profiles, pid_ctrl_t *pid,
     lv_group_add_obj(S.nav_group, S.start_btn);
     lv_group_add_obj(S.nav_group, S.settings_btn);
     lv_group_focus_obj(S.start_btn);
+
+    /* Make the focus ring obvious. LVGL 9 distinguishes pointer focus
+     * (LV_STATE_FOCUSED) from keyboard/encoder focus (LV_STATE_FOCUS_KEY).
+     * With a BOOT-button encoder as our only indev, FOCUS_KEY is the state
+     * that matters; without this override the theme draws a faint blue
+     * border that's hard to see against the button fill. */
+    lv_obj_t *focus_targets[] = { S.alloy_dd, S.start_btn, S.settings_btn };
+    for (unsigned i = 0; i < sizeof(focus_targets) / sizeof(focus_targets[0]); i++) {
+        lv_obj_t *obj = focus_targets[i];
+        lv_obj_set_style_outline_width(obj, 4, LV_STATE_FOCUS_KEY);
+        lv_obj_set_style_outline_color(obj, lv_color_hex(0xFF6600), LV_STATE_FOCUS_KEY);
+        lv_obj_set_style_outline_opa(obj, LV_OPA_COVER, LV_STATE_FOCUS_KEY);
+        lv_obj_set_style_outline_pad(obj, 2, LV_STATE_FOCUS_KEY);
+        /* Mirror the same style to FOCUSED for consistency when the object
+         * is also hovered/pointed at. */
+        lv_obj_set_style_outline_width(obj, 4, LV_STATE_FOCUSED);
+        lv_obj_set_style_outline_color(obj, lv_color_hex(0xFF6600), LV_STATE_FOCUSED);
+        lv_obj_set_style_outline_opa(obj, LV_OPA_COVER, LV_STATE_FOCUSED);
+        lv_obj_set_style_outline_pad(obj, 2, LV_STATE_FOCUSED);
+    }
 
     S.enc_indev = lv_indev_create();
     lv_indev_set_type(S.enc_indev, LV_INDEV_TYPE_ENCODER);
