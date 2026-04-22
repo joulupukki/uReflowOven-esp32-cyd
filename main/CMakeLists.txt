@@ -13,6 +13,7 @@ idf_component_register(
         "profiles.c"
         "oven_control.c"
         "gui.c"
+        "touch.c"
     INCLUDE_DIRS "."
     REQUIRES
         driver

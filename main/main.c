@@ -18,6 +18,7 @@
 #include "pid.h"
 #include "profiles.h"
 #include "thermocouple.h"
+#include "touch.h"
 
 static const char *TAG = "app";
 
@@ -157,8 +158,20 @@ void app_main(void) {
                                on_stage, on_timer, on_chart,
                                on_finished, on_emergency);
 
-    /* BOOT button -> encoder navigation (since XPT2046 is electrically open on CYD) */
+    /* BOOT button -> encoder navigation. On CYDs where the touch panel is
+     * electrically open the encoder is the only input; on CYDs with a
+     * working XPT2046 panel the two indevs coexist. */
     boot_button_start(0, on_btn_single, on_btn_double, on_btn_long);
+
+    /* XPT2046 resistive touch. Mirror the display's landscape orientation
+     * flags so tap coordinates land on the pixel the user actually poked. */
+    bool is_landscape = !s_cfg.tft_pins.is_portrait;
+    int scr_w = is_landscape ? 320 : 240;
+    int scr_h = is_landscape ? 240 : 320;
+    touch_init(&s_cfg, scr_w, scr_h,
+               is_landscape,   /* swap_xy to match display landscape rotate */
+               true,           /* mirror_x to match display mirror */
+               true);          /* mirror_y to match display mirror */
 
     /* Background tasks */
     xTaskCreate(sensor_display_task, "sensor", 4096, NULL, 5, NULL);
