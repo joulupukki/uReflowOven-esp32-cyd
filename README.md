@@ -8,8 +8,8 @@ MAX6675) K-type thermocouple for temperature sensing, a passive piezo buzzer
 for stage beeps, and single-button navigation via the BOOT button configured
 as an LVGL encoder indev.
 
-This is a ground-up C rewrite based on Kaiyuan Wang's uReflow Oven
-MicroPython project (see [Credits](#credits)). The hardware wiring,
+This is a ground-up C rewrite based on Kaiyuan Wang's
+[uReflow Oven MicroPython project][upstream]. The hardware wiring,
 config-file layout, reflow state machine, and solder-profile JSON format
 come from the upstream project; the implementation, driver stack (esp_lcd,
 bit-banged XPT2046, LEDC-driven buzzer), UI code, and build system are new.
@@ -149,15 +149,17 @@ the chart without a probe or oven. Settings → **Use Real Sensor** flips back.
 
 ## Credits
 
-- **Kaiyuan Wang** — original uReflow Oven MicroPython project (PID
-  control, state machine, GUI layout, profile JSON format, hardware
-  wiring). This firmware is a direct C port of that work.
+- **Kaiyuan Wang (@dukeduck1984)** — original
+  [uReflow Oven MicroPython project][upstream] (PID control, state machine,
+  GUI layout, profile JSON format, hardware wiring). This firmware is a
+  direct C port of that work.
 - **Adafruit** — [EZ Make Oven][ezmake] was the earlier project Kaiyuan's
   fork is based on, and is also where the recommended Sn63/Pb37 temperature
   profile and the general "modify a toaster oven" approach originate.
 - **LVGL** — graphics library.
 - **Espressif** — ESP-IDF and the `esp_lcd_ili9341` managed component.
 
+[upstream]: https://github.com/dukeduck1984/uReflowOven-Esp32-Micropython
 [ezmake]: https://learn.adafruit.com/ez-make-oven?view=all
 
 ## License
