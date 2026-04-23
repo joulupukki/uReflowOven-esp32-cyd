@@ -69,6 +69,30 @@ See [LICENSE](./LICENSE).
 Default pin assignments are in `spiffs_data/config.json`. They mirror what the
 upstream project used on the CYD.
 
+## Required hardware modification: backlight bypass
+
+This firmware repurposes **GPIO 21** (the CYD's LCD backlight gate) as the
+SSR control line for the heater. Out of the box the CYD uses GPIO 21 to
+PWM the backlight via an on-board transistor; if you leave that wiring
+intact, enabling the heater from firmware will also cut the display's
+backlight, and driving the SSR logically "on" will make the screen go
+dark.
+
+To free GPIO 21 for heater control you need the well-documented CYD
+backlight-bypass mod: either short the backlight transistor (gate-to-
+source, or emitter-to-collector depending on the revision) so the
+backlight is permanently powered from 3V3, or remove the transistor
+entirely and solder a jumper in its place. Step-by-step photos and
+which specific component to bridge for each CYD revision live in
+[Brian Lough's CYD repo][cyd-repo]; look for the
+"Backlight PWM/enable" or equivalent section under hardware mods.
+
+After the mod, the backlight is always on when the board is powered,
+GPIO 21 is available as a regular output, and this firmware's heater
+control works as intended.
+
+[cyd-repo]: https://github.com/witnessmenow/ESP32-Cheap-Yellow-Display
+
 ## Prerequisites
 
 - ESP-IDF v5.4.1 installed at `~/esp/v5.4.1/` (or override with
